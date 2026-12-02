@@ -187,25 +187,20 @@ object AutoTrader {
         Thread.sleep(800)
         val name = inSheet("symbol_name")?.text?.toString() ?: ""
         if (!name.startsWith(sym, true)) return abort("❌ แผ่นออเดอร์เป็น \"$name\" ไม่ใช่ $sym — ยกเลิก")
-        // try to fully expand the sheet so Bid/Ask become visible
+        // fully expand the sheet so Bid/Ask become visible, then read them (retry a few times)
         expandSheet()
-        var bid = num(inSheet("bid_price")?.text)
-        var ask = num(inSheet("ask_price")?.text)
-        var pxOrNull = if (r.side == 1) ask else bid
-        if (pxOrNull == null) {
-            // Fallback: put a trial SL and let MT5 tell us the loss in USD → derive the live price exactly
-            setText(inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ"), "0.01")
-            Thread.sleep(400)
-            if (inSheet("sl_input") == null) { click(inSheet("add_stops_btn")); Thread.sleep(1200) }
-            inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(500) } }
-            val trialSl = r.sl
-            setText(inSheet("sl_input") ?: return abort("❌ หาช่อง SL ไม่เจอ"), fmt(trialSl))
-            Thread.sleep(1200)
-            val loss = money(inSheet("sl_calc_loss")?.text)
-            if (loss != null) {
-                val perPoint = 0.01 * Store(ctx).contract
-                pxOrNull = trialSl + r.side * abs(loss) / perPoint
-            }
+        var pxOrNull: Double? = null
+        var raw = ""
+        for (k in 0 until 4) {
+            val node = inSheet(if (r.side == 1) "ask_price" else "bid_price")
+            raw = node?.text?.toString() ?: ""
+            pxOrNull = num(raw)
+            if (pxOrNull != null && abs(pxOrNull - r.entry) <= r.entry * 0.03) break
+            Thread.sleep(700)
+        }
+        if (pxOrNull == null || abs(pxOrNull - r.entry) > r.entry * 0.03) {
+            val codes = raw.map { "%04X".format(it.code) }.joinToString(" ")
+            return abort("❌ อ่านราคาไม่ได้/ไม่สมเหตุผล: \"$raw\" → $pxOrNull [$codes] — ยกเลิก")
         }
         val px = pxOrNull ?: return abort("❌ อ่านราคาจากโบรกไม่ได้ — ยกเลิก")
         // sanity: broker price must be close to the signal price (gold: within 3%)
@@ -240,7 +235,12 @@ object AutoTrader {
         val gotLot = num(inSheet("volume_lots_input")?.text)
         val gotSl = num(inSheet("sl_input")?.text)
         val gotTp = num(inSheet("tp_input")?.text)
+        Thread.sleep(700)
         val loss = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+        val mtLoss = money(loss)
+        val expLoss = abs(px - sl) * lot * Store(ctx).contract
+        if (mtLoss != null && expLoss > 0 && (abs(abs(mtLoss) - expLoss) > expLoss * 0.35 + 1.0))
+            return abort("❌ MT5 คำนวณขาดทุนที่ SL ได้ $loss แต่บอทคาด ~$%.2f — ไม่ตรงกัน ยกเลิกเพื่อความปลอดภัย".format(expLoss))
         val prof = inSheet("tp_calc_profit")?.text?.toString() ?: "?"
         val summary = "$side $sym ${fmt(lot)} lot @~${fmt(px)} · SL ${fmt(sl)} ($loss) · TP ${fmt(tp)} ($prof) [${r.source}]"
         val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - sl) < 0.02 &&
