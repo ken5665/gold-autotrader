@@ -169,6 +169,23 @@ object AutoTrader {
         val brokerPx = num(find("price_order_input")?.text)
         val mkt = byText("Market Execution") ?: run { back(); return "❌ หาปุ่ม Market Execution ไม่เจอ" }
         click(mkt)
+        Thread.sleep(1500)
+        snap(ctx, "4 หลังกด Market Execution")
+        if (waitFor("amount_edit", 2500) == null) {
+            // Newer MT5: Market Execution stays inside the bottom sheet. Explore it so its fields can be mapped.
+            val vol = find("volume_lots_input")
+            if (vol != null) setText(vol, "0.01")
+            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            Thread.sleep(800)
+            click(find("add_stops_btn"))
+            Thread.sleep(1500)
+            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            Thread.sleep(800)
+            snap(ctx, "4s แผ่นออเดอร์หลังกดเพิ่ม Stop Loss")
+            back(); back()
+            return if (dry) "🧪 เจอหน้าออเดอร์แบบใหม่ของ MT5 — กด 'แชร์ผลหน้าจอ' ส่งให้ Claude เพื่อทำส่วนใส่ SL/TP"
+            else "⏸️ ยังไม่เปิดไม้: หน้าออเดอร์แบบใหม่ของ MT5 ยังใส่ SL/TP อัตโนมัติไม่ได้ (รออัปเดต)"
+        }
         var amount = waitFor("amount_edit") ?: run { back(); return "❌ หน้าเปิดออเดอร์ไม่ขึ้น" }
         snap(ctx, "4 หน้า Market Execution")
         var title = find("left_title")?.text?.toString() ?: ""
