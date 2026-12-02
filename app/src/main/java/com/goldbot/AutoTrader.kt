@@ -136,6 +136,87 @@ object AutoTrader {
     private fun num(s: CharSequence?) = s?.toString()?.replace(" ", "")?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull()
     private fun fmt(v: Double) = String.format(Locale.US, "%.2f", v)
 
+    // ---------------------------------------------------------------- bottom-sheet order form
+    private fun inSheet(id: String) = byId(find("trade_dialog_scroll"), id) ?: find(id)
+
+    /** Submit button in the sheet whose text says BUY / SELL (not the order-type chips). */
+    private fun submitButton(side: Int): AccessibilityNodeInfo? {
+        val sheet = find("trade_dialog_scroll") ?: return null
+        val want = if (side == 1) listOf("BUY", "ซื้อ") else listOf("SELL", "ขาย")
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo) {
+            val t = n.text?.toString()?.uppercase() ?: ""
+            val id = n.viewIdResourceName ?: ""
+            if (n.isClickable && !id.endsWith("action_text") && want.any { t.contains(it) } &&
+                !t.contains("LIMIT") && !t.contains("STOP")) out.add(n)
+            for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it) }
+        }
+        walk(sheet)
+        return out.firstOrNull()
+    }
+
+    fun sheet(ctx: Context, r: TradeReq, dry: Boolean, sym: String): String {
+        val side = if (r.side == 1) "BUY" else "SELL"
+        fun abort(m: String): String { snap(ctx, "ยกเลิก: $m"); back(); back(); return m }
+        find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        Thread.sleep(800)
+        val name = inSheet("symbol_name")?.text?.toString() ?: ""
+        if (!name.startsWith(sym, true)) return abort("❌ แผ่นออเดอร์เป็น \"$name\" ไม่ใช่ $sym — ยกเลิก")
+        val bid = num(inSheet("bid_price")?.text)
+        val ask = num(inSheet("ask_price")?.text)
+        val px = (if (r.side == 1) ask else bid) ?: return abort("❌ อ่านราคา Bid/Ask จากโบรกไม่ได้ — ยกเลิก")
+
+        var sl = r.sl; var tp = r.tp
+        if (r.paxgPrices) { val off = px - r.entry; sl += off; tp += off }
+        if ((r.side == 1 && !(sl < px && tp > px)) || (r.side == -1 && !(sl > px && tp < px)))
+            return abort("⏭️ ข้าม $side: ราคาตอนนี้ ${fmt(px)} วิ่งเลย SL/TP ไปแล้ว (SL ${fmt(sl)} TP ${fmt(tp)})")
+        if (!r.paxgPrices && abs(px - r.entry) > abs(r.entry - r.sl))
+            return abort("⏭️ ข้าม $side: ราคาวิ่งห่างจุดเข้า ${fmt(r.entry)} มากไปแล้ว (ตอนนี้ ${fmt(px)})")
+        val dist = abs(px - sl)
+        val (lot, why) = lotFor(ctx, dist)
+        if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
+
+        setText(inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ"), fmt(lot))
+        Thread.sleep(500)
+        if (inSheet("sl_input") == null) {
+            click(inSheet("add_stops_btn"))
+            Thread.sleep(1200)
+            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            Thread.sleep(600)
+        }
+        inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(500) } }
+        val slIn = inSheet("sl_input") ?: return abort("❌ หาช่อง SL ไม่เจอ — ไม่เปิดไม้ที่ไม่มี SL")
+        val tpIn = inSheet("tp_input") ?: return abort("❌ หาช่อง TP ไม่เจอ")
+        setText(slIn, fmt(sl)); Thread.sleep(500)
+        setText(tpIn, fmt(tp)); Thread.sleep(800)
+
+        val gotLot = num(inSheet("volume_lots_input")?.text)
+        val gotSl = num(inSheet("sl_input")?.text)
+        val gotTp = num(inSheet("tp_input")?.text)
+        val loss = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+        val prof = inSheet("tp_calc_profit")?.text?.toString() ?: "?"
+        val summary = "$side $sym ${fmt(lot)} lot @~${fmt(px)} · SL ${fmt(sl)} ($loss) · TP ${fmt(tp)} ($prof) [${r.source}]"
+        val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - sl) < 0.02 &&
+            gotTp != null && abs(gotTp - tp) < 0.02
+        if (!ok) return abort("❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp) — ยกเลิก\n$summary")
+
+        find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        Thread.sleep(600)
+        val btn = submitButton(r.side) ?: return abort("❌ หาปุ่มส่งคำสั่ง $side ไม่เจอ — ยกเลิก\n$summary")
+        if (dry) {
+            snap(ctx, "5 กรอกครบ (ทดสอบ) ปุ่ม=\"${btn.text}\"")
+            Thread.sleep(1500)
+            back(); back()
+            return "🧪 ทดสอบผ่าน (ไม่ได้กดส่งจริง) ปุ่มที่จะกด: \"${btn.text}\"\n$summary"
+        }
+        click(btn)
+        Thread.sleep(3000)
+        snap(ctx, "6 หลังกดส่งคำสั่ง")
+        countTrade(ctx)
+        back()
+        return "✅ ส่งคำสั่งแล้ว: $summary"
+    }
+
     // ---------------------------------------------------------------- the flow
     private fun execute(ctx: Context, r: TradeReq, dry: Boolean): String {
         if (svc() == null) return "❌ ยังไม่ได้เปิดสิทธิ์ Accessibility ให้ Gold AutoTrader"
@@ -171,21 +252,7 @@ object AutoTrader {
         click(mkt)
         Thread.sleep(1500)
         snap(ctx, "4 หลังกด Market Execution")
-        if (waitFor("amount_edit", 2500) == null) {
-            // Newer MT5: Market Execution stays inside the bottom sheet. Explore it so its fields can be mapped.
-            val vol = find("volume_lots_input")
-            if (vol != null) setText(vol, "0.01")
-            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            Thread.sleep(800)
-            click(find("add_stops_btn"))
-            Thread.sleep(1500)
-            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            Thread.sleep(800)
-            snap(ctx, "4s แผ่นออเดอร์หลังกดเพิ่ม Stop Loss")
-            back(); back()
-            return if (dry) "🧪 เจอหน้าออเดอร์แบบใหม่ของ MT5 — กด 'แชร์ผลหน้าจอ' ส่งให้ Claude เพื่อทำส่วนใส่ SL/TP"
-            else "⏸️ ยังไม่เปิดไม้: หน้าออเดอร์แบบใหม่ของ MT5 ยังใส่ SL/TP อัตโนมัติไม่ได้ (รออัปเดต)"
-        }
+        if (waitFor("amount_edit", 2500) == null) return sheet(ctx, r, dry, sym)
         var amount = waitFor("amount_edit") ?: run { back(); return "❌ หน้าเปิดออเดอร์ไม่ขึ้น" }
         snap(ctx, "4 หน้า Market Execution")
         var title = find("left_title")?.text?.toString() ?: ""

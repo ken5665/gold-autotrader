@@ -156,6 +156,7 @@ class SignalService : Service() {
 
     @Volatile private var alive = false
     private var wake: PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -179,6 +180,11 @@ class SignalService : Service() {
             alive = true
             wake = getSystemService(PowerManager::class.java)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "goldbot:loop").apply { acquire() }
+            try {
+                @Suppress("DEPRECATION")
+                wifi = (applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager)
+                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "goldbot:wifi").apply { acquire() }
+            } catch (_: Exception) {}
             Thread { loop() }.start()
         }
         return START_STICKY
@@ -194,7 +200,9 @@ class SignalService : Service() {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"
                 }
             } catch (e: Exception) {
-                st.status = "เชื่อมต่อราคาไม่ได้: ${e.javaClass.simpleName} — จะลองใหม่"
+                st.status = "เชื่อมต่อราคาไม่ได้ (มือถือตัดเน็ตแอปตอนอยู่เบื้องหลัง) — จะลองใหม่ใน 20 วิ"
+                Thread.sleep(20_000)
+                continue
             }
             Thread.sleep(60_000)
         }
@@ -204,6 +212,7 @@ class SignalService : Service() {
     override fun onDestroy() {
         alive = false
         try { wake?.release() } catch (_: Exception) {}
+        try { wifi?.release() } catch (_: Exception) {}
         super.onDestroy()
     }
 }
