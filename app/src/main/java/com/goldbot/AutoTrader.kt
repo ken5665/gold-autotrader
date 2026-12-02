@@ -187,15 +187,27 @@ object AutoTrader {
         Thread.sleep(800)
         val name = inSheet("symbol_name")?.text?.toString() ?: ""
         if (!name.startsWith(sym, true)) return abort("❌ แผ่นออเดอร์เป็น \"$name\" ไม่ใช่ $sym — ยกเลิก")
-        // fully expand the sheet so Bid/Ask become visible, then read them (retry a few times)
-        expandSheet()
+        // MT5 only shows Bid/Ask when the sheet is fully open; touching an input field opens it.
+        fun openSheet() {
+            inSheet("volume_lots_input")?.let {
+                it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                setText(it, "0.01")
+            }
+            Thread.sleep(700)
+            if (inSheet("sl_input") == null) { click(inSheet("add_stops_btn")); Thread.sleep(1000) }
+            inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(400) } }
+            if (inSheet("bid_price") == null) expandSheet()
+        }
+        openSheet()
         var pxOrNull: Double? = null
         var raw = ""
-        for (k in 0 until 4) {
-            val node = inSheet(if (r.side == 1) "ask_price" else "bid_price")
+        for (k in 0 until 6) {
+            val id = if (r.side == 1) "ask_price" else "bid_price"
+            val node = inSheet(id) ?: find(id)
             raw = node?.text?.toString() ?: ""
             pxOrNull = num(raw)
             if (pxOrNull != null && abs(pxOrNull - r.entry) <= r.entry * 0.03) break
+            if (node == null && k % 2 == 1) openSheet()
             Thread.sleep(700)
         }
         if (pxOrNull == null || abs(pxOrNull - r.entry) > r.entry * 0.03) {
@@ -235,8 +247,15 @@ object AutoTrader {
         val gotLot = num(inSheet("volume_lots_input")?.text)
         val gotSl = num(inSheet("sl_input")?.text)
         val gotTp = num(inSheet("tp_input")?.text)
-        Thread.sleep(700)
-        val loss = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+        var loss = "?"
+        for (k in 0 until 5) {
+            Thread.sleep(700)
+            val a = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+            Thread.sleep(500)
+            val b = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+            loss = b
+            if (a == b) break
+        }
         val mtLoss = money(loss)
         val expLoss = abs(px - sl) * lot * Store(ctx).contract
         if (mtLoss != null && expLoss > 0 && (abs(abs(mtLoss) - expLoss) > expLoss * 0.35 + 1.0))
