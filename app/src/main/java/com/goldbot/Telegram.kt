@@ -217,6 +217,7 @@ object TgEngine {
 
     private fun notify(ctx: Context, title: String, body: String, loud: Boolean) {
         SignalService.channels(ctx)
+        TgBot.send(ctx, "📡 Gold AutoTrader (ตามสัญญาณกลุ่ม)\n$title\n" + body.replace("\nกดเพื่อเปิด MT5", ""))
         val open = PendingIntent.getActivity(ctx, 2,
             ctx.packageManager.getLaunchIntentForPackage("net.metaquotes.metatrader5") ?: Intent(ctx, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

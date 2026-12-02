@@ -128,6 +128,7 @@ class SignalService : Service() {
                 "TP1" -> "ปิดครึ่งไม้ แล้วเลื่อน SL มาที่ราคาเข้า (%.2f)".format(e.sl)
                 else -> e.text
             }
+            TgBot.send(ctx, "🤖 Gold AutoTrader (ULTRA)\n$title\n" + body.replace("\nกดเพื่อเปิด MT5", ""))
             val n = Notification.Builder(ctx, CH_SIG)
                 .setSmallIcon(android.R.drawable.stat_notify_more)
                 .setContentTitle(title)

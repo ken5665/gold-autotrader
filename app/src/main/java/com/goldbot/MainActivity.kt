@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var dashTv: TextView
     private lateinit var reportTv: TextView
     private lateinit var tgTv: TextView
+    private lateinit var botTv: TextView
     private lateinit var scanTv: TextView
     private val ui = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
@@ -60,6 +61,49 @@ class MainActivity : Activity() {
         }
         root.addView(text("⚡ Gold AutoTrader", 22f, TXT, bold = true))
         root.addView(text("สมอง ULTRA: อ่านสภาพตลาด เลือกท่าเอง บริหารเงิน รับมือข่าว (v2)", 13f, MUT))
+
+        // ---- money card (the only setting the user needs)
+        val money = card()
+        money.addView(text("💰 เงินในพอร์ต (USD)", 16f, ACC, bold = true))
+        val bal = EditText(this).apply {
+            setText(if (st.balance == Math.floor(st.balance)) st.balance.toLong().toString() else st.balance.toString())
+            setTextColor(TXT); textSize = 22f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        money.addView(bal)
+        money.addView(text("ที่เหลือแอปคิดให้เอง: เสี่ยงไม้ละ 1% · หยุดเมื่อขาดทุน 3R ต่อวัน · ค่า spread ทองมาตรฐาน", 12f, MUT))
+        money.addView(button("บันทึก") {
+            st.balance = bal.text.toString().toDoubleOrNull() ?: st.balance
+            toast("บันทึกเงินในพอร์ตแล้ว")
+            checkNow()
+        })
+        root.addView(money)
+
+        // ---- report to the user's Telegram group
+        val rep = card()
+        rep.addView(text("📣 รายงานเข้ากลุ่ม Telegram ของฉัน", 16f, ACC, bold = true))
+        rep.addView(text("1) ใน Telegram คุยกับ @BotFather → /newbot → ตั้งชื่อ → คัดลอก token มาวางด้านล่าง\n" +
+                "2) เพิ่มบอทนั้นเข้ากลุ่มของคุณ แล้วพิมพ์ /start ในกลุ่ม 1 ครั้ง\n" +
+                "3) กด 'เชื่อมกลุ่ม' แล้วกด 'ส่งข้อความทดสอบ'", 13f, MUT))
+        val tok = EditText(this).apply {
+            setText(TgBot.token(this@MainActivity)); setTextColor(TXT); hint = "Bot token"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+        rep.addView(tok)
+        botTv = text("", 13f, TXT)
+        rep.addView(botTv)
+        rep.addView(button("เชื่อมกลุ่ม") {
+            TgBot.setToken(this, tok.text.toString())
+            botTv.text = "กำลังเชื่อม..."
+            Thread { val r = TgBot.detectGroup(this); ui.post { botTv.text = r; refresh() } }.start()
+        })
+        rep.addView(button("ส่งข้อความทดสอบ") {
+            Thread {
+                val r = TgBot.sendNow(this, "✅ Gold AutoTrader เชื่อมกับกลุ่มนี้แล้ว\nจะรายงานทุกครั้งที่เข้าไม้ / TP1 / ปิดไม้ / ข้ามสัญญาณ")
+                ui.post { toast(r) }
+            }.start()
+        })
+        root.addView(rep)
 
         // ---- status / brain card
         val stCard = card()
@@ -81,7 +125,8 @@ class MainActivity : Activity() {
 
         // ---- settings card
         val set = card()
-        set.addView(text("ตั้งค่าสมอง", 16f, ACC, bold = true))
+        set.visibility = View.GONE
+        set.addView(text("ตั้งค่าขั้นสูง (ไม่ต้องแตะก็ได้)", 16f, ACC, bold = true))
         set.addView(text("ท่าเทรด", 13f, MUT))
         set.addView(choices(listOf("Auto" to "Auto", "ALL" to "ทุกท่า", "TREND" to "Trend", "RANGE" to "Range",
             "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News"), st.mode) { st.mode = it })
@@ -98,7 +143,6 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         set.addView(news)
-        val bal = field(set, "เงินในบัญชี (USD)", st.balance)
         val risk = field(set, "ความเสี่ยงต่อไม้ (%)", st.riskPct)
         val tp1 = field(set, "TP1 (× ความเสี่ยง)", st.tp1R)
         val tp2 = field(set, "TP2 (× ความเสี่ยง)", st.tp2R)
@@ -106,7 +150,6 @@ class MainActivity : Activity() {
         val cost = field(set, "Spread + ค่าใช้จ่ายต่อไม้ (ดอลลาร์ต่อออนซ์)", st.cost)
         val cs = field(set, "ขนาดสัญญา 1 lot (ออนซ์, ปกติ 100)", st.contract)
         set.addView(button("บันทึกค่า") {
-            st.balance = bal.text.toString().toDoubleOrNull() ?: st.balance
             st.riskPct = risk.text.toString().toDoubleOrNull() ?: st.riskPct
             st.tp1R = tp1.text.toString().toDoubleOrNull() ?: st.tp1R
             st.tp2R = tp2.text.toString().toDoubleOrNull() ?: st.tp2R
@@ -117,6 +160,9 @@ class MainActivity : Activity() {
             toast("บันทึกแล้ว · ข่าว ${st.newsTimes().size} รายการ")
             checkNow()
         })
+        val advBtn = button("⚙️ ตั้งค่าขั้นสูง (ไม่ต้องแตะก็ได้)") {}
+        advBtn.setOnClickListener { set.visibility = if (set.visibility == View.GONE) View.VISIBLE else View.GONE }
+        root.addView(advBtn)
         root.addView(set)
 
         // ---- Telegram card
@@ -211,6 +257,7 @@ class MainActivity : Activity() {
         runBtn.setTextColor(if (st.running) DN else UP)
         dashTv.text = st.dash
         reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
+        botTv.text = if (TgBot.ready(this)) "✅ เชื่อมกับกลุ่ม \"${TgBot.chatTitle(this)}\" แล้ว" else "❌ ยังไม่ได้เชื่อมกลุ่ม"
         val listenerOn = (android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
         tgTv.text = (if (listenerOn) "✅ อ่านแจ้งเตือนได้แล้ว\n" else "❌ ยังไม่เปิดสิทธิ์อ่านแจ้งเตือน\n") + TgEngine.stats(this)
         val logs = st.logs()
