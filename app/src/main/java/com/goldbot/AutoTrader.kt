@@ -127,6 +127,11 @@ object AutoTrader {
         return null
     }
 
+    /** Save what MT5 shows right now, so a failed run can be diagnosed from "แชร์ผลหน้าจอ". */
+    private fun snap(ctx: Context, step: String) {
+        ScreenService.instance?.let { Store(ctx).lastScan = "STEP: $step\n" + it.dump() }
+    }
+
     private fun back() { svc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(700) }
     private fun num(s: CharSequence?) = s?.toString()?.replace(" ", "")?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull()
     private fun fmt(v: Double) = String.format(Locale.US, "%.2f", v)
@@ -145,6 +150,7 @@ object AutoTrader {
             ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(PKG)
         ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         Thread.sleep(2500)
+        snap(ctx, "1 เปิด MT5")
         if (root() == null) return "❌ เปิด MT5 ไม่ขึ้น (จอล็อกอยู่?) — ตั้งล็อกจอเป็น 'ไม่มี' ตอนให้บอทเทรด"
 
         // 2) go back to the main tabs, then the chart tab
@@ -152,18 +158,35 @@ object AutoTrader {
         while (find("bottom_bar_chart") == null && tries < 4) { back(); tries++ }
         click(find("bottom_bar_chart") ?: return "❌ หาแท็บกราฟใน MT5 ไม่เจอ")
         Thread.sleep(1500)
+        snap(ctx, "2 แท็บกราฟ")
         val info = waitFor("chart_info")?.text?.toString() ?: ""
         if (!info.trim().startsWith(sym, true)) return "❌ กราฟที่เปิดใน MT5 คือ \"${info.lines().firstOrNull()}\" ไม่ใช่ $sym — เปิดกราฟ $sym ค้างไว้"
 
         // 3) open the order sheet, read the live broker price, switch to Market Execution
         click(find("menu_chart_new_limit_order") ?: return "❌ หาปุ่ม Pending Order ไม่เจอ")
         Thread.sleep(1500)
+        snap(ctx, "3 หน้า Pending Order")
         val brokerPx = num(find("price_order_input")?.text)
         val mkt = byText("Market Execution") ?: run { back(); return "❌ หาปุ่ม Market Execution ไม่เจอ" }
         click(mkt)
-        val amount = waitFor("amount_edit") ?: run { back(); return "❌ หน้าเปิดออเดอร์ไม่ขึ้น" }
-        val title = find("left_title")?.text?.toString() ?: ""
-        if (!title.startsWith(sym, true)) { back(); back(); return "❌ หน้าออเดอร์เป็น $title ไม่ใช่ $sym — ยกเลิก" }
+        var amount = waitFor("amount_edit") ?: run { back(); return "❌ หน้าเปิดออเดอร์ไม่ขึ้น" }
+        snap(ctx, "4 หน้า Market Execution")
+        var title = find("left_title")?.text?.toString() ?: ""
+        if (!title.startsWith(sym, true)) {
+            // MT5 opened the order screen on the last-used symbol: switch it to XAUUSD
+            click(find("order_symbol") ?: run { back(); back(); return "❌ หน้าออเดอร์เป็น $title และหาปุ่มเปลี่ยนสัญลักษณ์ไม่เจอ" })
+            Thread.sleep(1800)
+            snap(ctx, "4b รายการสัญลักษณ์")
+            val pick = root()?.findAccessibilityNodeInfosByText(sym)
+                ?.firstOrNull { it.text?.toString()?.trim()?.startsWith(sym, true) == true }
+                ?: run { back(); back(); back(); return "❌ หน้าออเดอร์เป็น $title และหา $sym ในรายการไม่เจอ — ยกเลิก" }
+            click(pick)
+            Thread.sleep(1500)
+            amount = waitFor("amount_edit") ?: run { back(); back(); return "❌ เปลี่ยนเป็น $sym แล้วหน้าออเดอร์ไม่ขึ้น" }
+            snap(ctx, "4c หลังเปลี่ยนสัญลักษณ์")
+            title = find("left_title")?.text?.toString() ?: ""
+            if (!title.startsWith(sym, true)) { back(); back(); return "❌ หน้าออเดอร์ยังเป็น $title ไม่ใช่ $sym — ยกเลิก" }
+        }
 
         // 4) prices in broker terms
         val px = brokerPx ?: r.entry
@@ -198,7 +221,7 @@ object AutoTrader {
         if (!ok) { back(); back(); return "❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp) — ยกเลิก\n$summary" }
 
         if (dry) {
-            ScreenService.instance?.let { Store(ctx).lastScan = it.dump() }
+            snap(ctx, "5 กรอกครบ (ทดสอบ)")
             Thread.sleep(1500)
             back(); back()
             return "🧪 ทดสอบผ่าน (ไม่ได้กดส่งจริง)\n$summary"
