@@ -137,6 +137,30 @@ object AutoTrader {
     private fun fmt(v: Double) = String.format(Locale.US, "%.2f", v)
 
     // ---------------------------------------------------------------- bottom-sheet order form
+    private fun money(t: CharSequence?): Double? =
+        Regex("-?[0-9][0-9 ,]*\\.?[0-9]*").find(t?.toString()?.replace("\u00A0", " ") ?: "")
+            ?.value?.replace(" ", "")?.replace(",", "")?.toDoubleOrNull()
+
+    private fun expandSheet() {
+        val sc = find("trade_dialog_scroll") ?: return
+        var n: AccessibilityNodeInfo? = sc
+        repeat(3) {
+            n?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND.id)
+            n = n?.parent
+        }
+        Thread.sleep(800)
+        if (find("bid_price") == null) {
+            // drag the handle upwards as a last resort
+            val h = find("drag_handle") ?: return
+            val b = android.graphics.Rect(); h.getBoundsInScreen(b)
+            val path = android.graphics.Path().apply { moveTo(b.exactCenterX(), b.exactCenterY()); lineTo(b.exactCenterX(), 300f) }
+            val g = android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 500)).build()
+            svc()?.dispatchGesture(g, null, null)
+            Thread.sleep(1200)
+        }
+    }
+
     private fun inSheet(id: String) = byId(find("trade_dialog_scroll"), id) ?: find(id)
 
     /** Submit button in the sheet whose text says BUY / SELL (not the order-type chips). */
@@ -162,9 +186,27 @@ object AutoTrader {
         Thread.sleep(800)
         val name = inSheet("symbol_name")?.text?.toString() ?: ""
         if (!name.startsWith(sym, true)) return abort("❌ แผ่นออเดอร์เป็น \"$name\" ไม่ใช่ $sym — ยกเลิก")
-        val bid = num(inSheet("bid_price")?.text)
-        val ask = num(inSheet("ask_price")?.text)
-        val px = (if (r.side == 1) ask else bid) ?: return abort("❌ อ่านราคา Bid/Ask จากโบรกไม่ได้ — ยกเลิก")
+        // try to fully expand the sheet so Bid/Ask become visible
+        expandSheet()
+        var bid = num(inSheet("bid_price")?.text)
+        var ask = num(inSheet("ask_price")?.text)
+        var pxOrNull = if (r.side == 1) ask else bid
+        if (pxOrNull == null) {
+            // Fallback: put a trial SL and let MT5 tell us the loss in USD → derive the live price exactly
+            setText(inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ"), "0.01")
+            Thread.sleep(400)
+            if (inSheet("sl_input") == null) { click(inSheet("add_stops_btn")); Thread.sleep(1200) }
+            inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(500) } }
+            val trialSl = r.sl
+            setText(inSheet("sl_input") ?: return abort("❌ หาช่อง SL ไม่เจอ"), fmt(trialSl))
+            Thread.sleep(1200)
+            val loss = money(inSheet("sl_calc_loss")?.text)
+            if (loss != null) {
+                val perPoint = 0.01 * Store(ctx).contract
+                pxOrNull = trialSl + r.side * abs(loss) / perPoint
+            }
+        }
+        val px = pxOrNull ?: return abort("❌ อ่านราคาจากโบรกไม่ได้ — ยกเลิก")
 
         var sl = r.sl; var tp = r.tp
         if (r.paxgPrices) { val off = px - r.entry; sl += off; tp += off }
@@ -202,7 +244,7 @@ object AutoTrader {
 
         find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         Thread.sleep(600)
-        val btn = submitButton(r.side) ?: return abort("❌ หาปุ่มส่งคำสั่ง $side ไม่เจอ — ยกเลิก\n$summary")
+        val btn = inSheet(if (r.side == 1) "buy_btn" else "sell_btn") ?: submitButton(r.side) ?: return abort("❌ หาปุ่มส่งคำสั่ง $side ไม่เจอ — ยกเลิก\n$summary")
         if (dry) {
             snap(ctx, "5 กรอกครบ (ทดสอบ) ปุ่ม=\"${btn.text}\"")
             Thread.sleep(1500)
