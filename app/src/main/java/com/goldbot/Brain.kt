@@ -439,7 +439,7 @@ class Brain(private val c: BrainCfg) {
                     if (net > 0) { sWin++; ms.win++ }
                     lastResult = "${names[tMod]} $txt (%.2fR)".format(net)
                     events.add(BrainEvent(t, "EXIT", tDir, names[tMod], px, tSL, tTP1, tTP2, tLot, net,
-                        "$txt %.2fR (≈ $%.2f)".format(net, net * tUsd)))
+                        (if (net >= 0) "$txt ได้ ~$%.2f (%.2fR)" else "$txt เสีย ~$%.2f (%.2fR)").format(kotlin.math.abs(net * tUsd), net)))
                     tDir = 0
                 }
             }

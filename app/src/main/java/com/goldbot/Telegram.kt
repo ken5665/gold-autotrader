@@ -150,7 +150,10 @@ object TgEngine {
             notify(ctx,
                 (if (follow) (if (m.side == 1) "🟢 " else "🔴 ") + "ตาม TG: $side ทอง ${m.tf} · lot %.2f".format(lot)
                  else "⏭️ ข้ามสัญญาณ TG: $side ${m.tf}"),
-                "เข้า ${m.entry} · SL ${m.sl}\nTP1 $tp1 · TP2 $tp2\nULTRA: ${if (agree) "✅ เห็นด้วย" else "❌ ไม่เห็นด้วย"} — $reason" +
+                "เข้า ${m.entry} · lot %.2f\nSL ${m.sl} → ถ้าโดน SL เสีย ~$%.2f\nTP1 $tp1 → ได้ ~$%.2f (ปิดครึ่งไม้)\nTP2 $tp2 → ครบ 2 เป้า ได้รวม ~$%.2f\n".format(
+                    lot, risk * lot * st.contract, abs(tp1 - m.entry) * lot * st.contract * 0.5,
+                    (abs(tp1 - m.entry) * 0.5 + abs(tp2 - m.entry) * 0.5) * lot * st.contract) +
+                "ULTRA: ${if (agree) "✅ เห็นด้วย" else "❌ ไม่เห็นด้วย"} — $reason" +
                     if (follow) "\nกดเพื่อเปิด MT5" else "", follow)
             return
         }
@@ -167,19 +170,21 @@ object TgEngine {
         val r2 = abs(o.getDouble("tp2") - entry) / risk
         val cost = st.cost / risk
         val half = 0.5
+        val riskUsd = risk * o.optDouble("lot", 0.0) * st.contract
+        fun money(r: Double) = if (r >= 0) "ได้ ~$%.2f (%+.2fR)".format(r * riskUsd, r) else "เสีย ~$%.2f (%+.2fR)".format(-r * riskUsd, r)
         var msg = ""
         when (m.kind) {
-            "TP1" -> { o.put("status", "TP1"); msg = "🎯 TP1 แล้ว (${m.tf}) — ปิดครึ่งไม้ แล้วเลื่อน SL มาที่ทุน $entry" }
-            "TP2" -> { o.put("status", "CLOSED").put("r", half * r1 + half * r2 - cost).put("result", "TP2"); msg = "✅ TP2 แล้ว (${m.tf}) — ปิดไม้ทั้งหมด" }
+            "TP1" -> { o.put("status", "TP1"); msg = "🎯 TP1 แล้ว (${m.tf}) — ปิดครึ่งไม้ ${money(half * r1)} แล้วเลื่อน SL มาที่ทุน $entry" }
+            "TP2" -> { o.put("status", "CLOSED").put("r", half * r1 + half * r2 - cost).put("result", "TP2"); msg = "✅ TP2 แล้ว (${m.tf}) — ปิดไม้ทั้งหมด รวม ${money(o.getDouble("r"))}" }
             "SL" -> {
                 val wasTp1 = o.getString("status") == "TP1"
                 o.put("status", "CLOSED").put("r", (if (wasTp1) half * r1 else -1.0) - cost).put("result", "SL")
-                msg = "❌ โดน SL (${m.tf}) ที่ ${m.price}"
+                msg = (if (wasTp1) "⚪ กลับมาที่ทุน (${m.tf}) — " else "❌ โดน SL (${m.tf}) ที่ ${m.price} — ") + "รวม ${money(o.getDouble("r"))}"
             }
             "BE" -> {
                 val wasTp1 = o.getString("status") == "TP1"
                 o.put("status", "CLOSED").put("r", (if (wasTp1) half * r1 else 0.0) - cost).put("result", "BE")
-                msg = "⚪ กลับมาที่ทุน (${m.tf}) — ปิดเสมอตัว"
+                msg = "⚪ กลับมาที่ทุน (${m.tf}) — ปิดเสมอตัว รวม ${money(o.getDouble("r"))}"
             }
         }
         save(ctx, a)

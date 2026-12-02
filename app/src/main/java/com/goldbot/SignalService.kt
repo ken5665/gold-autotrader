@@ -122,11 +122,16 @@ class SignalService : Service() {
                 "TP1" -> "🎯 TP1 แล้ว ($side ${e.module})"
                 else -> (if (e.r > 0) "✅ " else "❌ ") + "ปิดไม้ $side ${e.module}"
             }
+            val k = Store(ctx).contract * e.lot           // USD per 1.0 price move
+            val dist = kotlin.math.abs(e.price - e.sl)
             val body = when (e.kind) {
-                "ENTRY" -> "เข้า ~%.2f\nSL %.2f (ห่าง $%.2f)\nTP1 %.2f · TP2 %.2f\nกดเพื่อเปิด MT5".format(
-                    e.price, e.sl, kotlin.math.abs(e.price - e.sl), e.tp1, e.tp2)
-                "TP1" -> "ปิดครึ่งไม้ แล้วเลื่อน SL มาที่ราคาเข้า (%.2f)".format(e.sl)
-                else -> e.text
+                "ENTRY" -> ("เข้า ~%.2f · lot %.2f\nSL %.2f → ถ้าโดน SL เสีย ~$%.2f\nTP1 %.2f → ได้ ~$%.2f (ปิดครึ่งไม้)\n" +
+                    "TP2 %.2f → ถ้าครบทั้ง 2 เป้า ได้รวม ~$%.2f\nกดเพื่อเปิด MT5").format(
+                    e.price, e.lot, e.sl, dist * k, e.tp1, kotlin.math.abs(e.tp1 - e.price) * k * 0.5,
+                    e.tp2, (kotlin.math.abs(e.tp1 - e.price) * 0.5 + kotlin.math.abs(e.tp2 - e.price) * 0.5) * k)
+                "TP1" -> "ปิดครึ่งไม้ ได้ ~$%.2f แล้วเลื่อน SL มาที่ราคาเข้า (%.2f) ไม้ที่เหลือไม่ขาดทุนแล้ว".format(
+                    kotlin.math.abs(e.tp1 - e.sl) * k * 0.5, e.sl)
+                else -> (if (e.r >= 0) "💵 " else "💸 ") + e.text
             }
             TgBot.send(ctx, "🤖 Gold AutoTrader (ULTRA)\n$title\n" + body.replace("\nกดเพื่อเปิด MT5", ""))
             val n = Notification.Builder(ctx, CH_SIG)
