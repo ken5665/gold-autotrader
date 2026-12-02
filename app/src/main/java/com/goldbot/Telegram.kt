@@ -145,6 +145,7 @@ object TgEngine {
             a.put(o)
             save(ctx, a)
             val follow = st.tgMode == "ALL" || (st.tgMode == "AGREE" && agree)
+            if (follow) AutoTrader.request(ctx, TradeReq(m.side, m.entry, m.sl, tp2, "TG ${m.tf}", false))
             val side = if (m.side == 1) "BUY" else "SELL"
             st.addLog("[TG ${m.tf}] $side @${m.entry} SL ${m.sl} · ULTRA ${if (agree) "เห็นด้วย" else "ไม่เห็นด้วย"} ($reason)")
             notify(ctx,

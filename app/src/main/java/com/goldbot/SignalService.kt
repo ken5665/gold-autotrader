@@ -105,6 +105,8 @@ class SignalService : Service() {
             for (e in r.events.filter { it.time == r.lastTime && it.time > st.lastEventTime }) {
                 st.addLog("[${e.module}] " + e.text)
                 if (notifyNew) notifyEvent(ctx, e)
+                if (notifyNew && e.kind == "ENTRY")
+                    AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true))
             }
             if (r.events.any { it.time == r.lastTime }) st.lastEventTime = r.lastTime
             st.status = status

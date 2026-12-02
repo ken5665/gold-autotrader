@@ -43,6 +43,8 @@ class MainActivity : Activity() {
     private lateinit var reportTv: TextView
     private lateinit var tgTv: TextView
     private lateinit var botTv: TextView
+    private lateinit var autoTv: TextView
+    private lateinit var autoSw: Switch
     private lateinit var scanTv: TextView
     private val ui = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
@@ -104,6 +106,33 @@ class MainActivity : Activity() {
             }.start()
         })
         root.addView(rep)
+
+        // ---- auto trade in MT5
+        val at = card()
+        at.addView(text("🤖 เทรดอัตโนมัติใน MT5", 16f, ACC, bold = true))
+        at.addView(text("ต้องมี: สิทธิ์ Accessibility · MT5 ล็อกอินไว้และเปิดกราฟ XAUUSD ค้างไว้ · เปิด One Click Trading · ถ้าจะให้เทรดตอนหลับ ให้เสียบชาร์จ และตั้งล็อกหน้าจอเป็น 'ไม่มี'", 12f, MUT))
+        autoSw = Switch(this).apply {
+            text = "เปิดให้บอทกดเทรดจริง"
+            setTextColor(TXT)
+            isChecked = AutoTrader.enabled(this@MainActivity)
+            setOnCheckedChangeListener { _, v -> AutoTrader.setEnabled(this@MainActivity, v); toast(if (v) "บอทจะกดเทรดใน MT5 เมื่อมีสัญญาณ" else "ปิดการกดเทรดแล้ว") }
+        }
+        at.addView(autoSw)
+        at.addView(text("เทรดตามสัญญาณจาก", 13f, MUT))
+        at.addView(choices(listOf("TG" to "กลุ่ม Telegram", "ULTRA" to "สมอง ULTRA", "BOTH" to "ทั้งคู่"), AutoTrader.source(this)) { AutoTrader.setSource(this, it) })
+        at.addView(button("🧪 ทดสอบกดเทรด (กรอกให้ดู ไม่ส่งจริง)") {
+            toast("กำลังทดสอบ… อย่าแตะจอ 15 วินาที")
+            Thread {
+                try {
+                    val px = Market.candles("1m", 5).last().c
+                    AutoTrader.request(this, TradeReq(1, px, px - 5, px + 10, "ทดสอบ", true), dryRun = true)
+                } catch (e: Exception) { ui.post { toast("ดึงราคาไม่ได้") } }
+            }.start()
+        })
+        at.addView(button("แชร์ผลหน้าจอหลังทดสอบ (ส่งให้ Claude)") { shareScan() })
+        autoTv = text("", 12f, TXT)
+        at.addView(autoTv)
+        root.addView(at)
 
         // ---- status / brain card
         val stCard = card()
@@ -258,6 +287,8 @@ class MainActivity : Activity() {
         dashTv.text = st.dash
         reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
         botTv.text = if (TgBot.ready(this)) "✅ เชื่อมกับกลุ่ม \"${TgBot.chatTitle(this)}\" แล้ว" else "❌ ยังไม่ได้เชื่อมกลุ่ม"
+        autoTv.text = (if (ScreenService.instance != null) "✅ Accessibility เปิดแล้ว\n" else "❌ ยังไม่เปิด Accessibility (ดูการ์ดด้านล่าง)\n") +
+            AutoTrader.lastLog(this).lines().take(6).joinToString("\n")
         val listenerOn = (android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
         tgTv.text = (if (listenerOn) "✅ อ่านแจ้งเตือนได้แล้ว\n" else "❌ ยังไม่เปิดสิทธิ์อ่านแจ้งเตือน\n") + TgEngine.stats(this)
         val logs = st.logs()
