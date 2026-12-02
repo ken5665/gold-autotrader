@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gold AutoTrader</string>
+    <string name="a11y_label">Gold AutoTrader – สแกนหน้าจอ MT5</string>
+    <string name="a11y_desc">ใช้อ่านโครงสร้างหน้าจอแอป MT5 เมื่อคุณกดสแกนเท่านั้น เพื่อเตรียมระบบกดเทรดอัตโนมัติในเวอร์ชันถัดไป</string>
+</resources>
