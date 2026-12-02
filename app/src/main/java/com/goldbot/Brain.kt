@@ -51,7 +51,8 @@ data class BrainResult(
     val active: List<String>, val paused: List<String>, val guard: String,
     val pos: OpenPos?, val equity: Double, val maxDD: Double, val dayR: Double,
     val trades: Int, val wins: Int, val totalR: Double, val mods: List<ModStat>,
-    val events: List<BrainEvent>, val lastResult: String, val nextRiskUsd: Double
+    val events: List<BrainEvent>, val lastResult: String, val nextRiskUsd: Double,
+    val regDir: Int = 0, val newsBlock: Boolean = false
 )
 
 object Ind {
@@ -528,6 +529,6 @@ class Brain(private val c: BrainCfg) {
         return BrainResult(cl.last(), cs.last().t, regKind, regTxt, t1, t2, t3, confL, confS,
             active, mods.filter { it.paused }.map { it.name }, guard, pos, equity, maxDD, dayR,
             sN, sWin, sR, mods, events, lastResult,
-            (if (c.compound) equity else c.balance) * c.riskPct / 100)
+            (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock)
     }
 }

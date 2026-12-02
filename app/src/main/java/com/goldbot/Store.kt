@@ -27,6 +27,12 @@ class Store(ctx: Context) {
     var newsMode: String
         get() = p.getString("newsMode", "AVOID")!!
         set(v) = p.edit().putString("newsMode", v).apply()
+    var tgMode: String
+        get() = p.getString("tgMode", "AGREE")!!
+        set(v) = p.edit().putString("tgMode", v).apply()
+    var tgKeyword: String
+        get() = p.getString("tgKey", "Gold miner premium")!!
+        set(v) = p.edit().putString("tgKey", v).apply()
     var newsList: String
         get() = p.getString("newsList", "")!!
         set(v) = p.edit().putString("newsList", v).apply()

@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var logTv: TextView
     private lateinit var dashTv: TextView
     private lateinit var reportTv: TextView
+    private lateinit var tgTv: TextView
     private lateinit var scanTv: TextView
     private val ui = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
@@ -118,6 +119,37 @@ class MainActivity : Activity() {
         })
         root.addView(set)
 
+        // ---- Telegram card
+        val tg = card()
+        tg.addView(text("สัญญาณจาก Telegram", 16f, ACC, bold = true))
+        tg.addView(text("แอปอ่านแจ้งเตือนของ Telegram (ห้ามปิดเสียงกลุ่ม) แล้วแยก Buy/Sell, เข้า, SL, TP1, TP2 พร้อมติดตาม TP1 / TP2 / SL / เสมอตัว", 13f, MUT))
+        tg.addView(choices(listOf("ALL" to "ตามทันที", "AGREE" to "ตามเมื่อ ULTRA เห็นด้วย", "OFF" to "ปิด"), st.tgMode) { st.tgMode = it })
+        tg.addView(text("ทั้ง 2 โหมดเก็บสถิติไว้เทียบกันเสมอ โหมดที่เลือก = แจ้งเตือนให้เข้าเทรด", 12f, MUT))
+        tg.addView(text("ชื่อกลุ่ม/คำที่ต้องมีในข้อความ", 13f, MUT))
+        val kw = EditText(this).apply { setText(st.tgKeyword); setTextColor(TXT) }
+        tg.addView(kw)
+        tg.addView(button("บันทึกชื่อกลุ่ม") { st.tgKeyword = kw.text.toString(); toast("บันทึกแล้ว") })
+        tg.addView(button("เปิดสิทธิ์อ่านการแจ้งเตือน") {
+            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+        })
+        tg.addView(text("ทดสอบ: วางข้อความสัญญาณจากกลุ่มแล้วกดทดสอบ", 13f, MUT))
+        val test = EditText(this).apply {
+            setTextColor(TXT); minLines = 3
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        tg.addView(test)
+        tg.addView(button("ทดสอบอ่านข้อความ") {
+            val m = TgParser.parse(test.text.toString())
+            if (m == null) { toast("อ่านไม่ออก — ส่งข้อความนี้ให้ Claude"); return@button }
+            toast("อ่านได้: ${m.kind} ${m.tf} " + if (m.kind == "ENTRY") "${if (m.side == 1) "BUY" else "SELL"} ${m.entry} SL ${m.sl} TP1 ${m.tp1} TP2 ${m.tp2}" else "${m.price}")
+            val txt = test.text.toString()
+            Thread { TgEngine.handle(this, txt); ui.post { refresh() } }.start()
+        })
+        tgTv = text("", 13f, TXT)
+        tg.addView(tgTv)
+        tg.addView(button("ล้างสถิติ Telegram") { TgEngine.clear(this); refresh() })
+        root.addView(tg)
+
         // ---- background card
         val bg = card()
         bg.addView(text("ให้ทำงานตอนปิดจอ", 16f, ACC, bold = true))
@@ -179,6 +211,8 @@ class MainActivity : Activity() {
         runBtn.setTextColor(if (st.running) DN else UP)
         dashTv.text = st.dash
         reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
+        val listenerOn = (android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
+        tgTv.text = (if (listenerOn) "✅ อ่านแจ้งเตือนได้แล้ว\n" else "❌ ยังไม่เปิดสิทธิ์อ่านแจ้งเตือน\n") + TgEngine.stats(this)
         val logs = st.logs()
         logTv.text = if (logs.isEmpty()) "ยังไม่มีสัญญาณ" else logs.joinToString("\n\n")
         val s = st.lastScan

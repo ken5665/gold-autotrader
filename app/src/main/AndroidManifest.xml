@@ -34,6 +34,16 @@
         </service>
 
         <service
+            android:name=".TgListener"
+            android:exported="true"
+            android:label="Gold AutoTrader – อ่านสัญญาณ Telegram"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".ScreenService"
             android:exported="false"
             android:label="@string/a11y_label"
