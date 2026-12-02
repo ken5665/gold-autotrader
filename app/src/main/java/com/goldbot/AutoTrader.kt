@@ -133,13 +133,14 @@ object AutoTrader {
     }
 
     private fun back() { svc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(700) }
-    private fun num(s: CharSequence?) = s?.toString()?.replace(" ", "")?.replace(",", "")?.replace(" ", "")?.toDoubleOrNull()
+    /** MT5 writes "3 658.41" with a thin/no-break space as thousands separator, and may use a unicode minus. */
+    private fun clean(s: String) = s.replace(Regex("[\\s\\u00A0\\u2007\\u2009\\u202F,]"), "").replace('\u2212', '-')
+    private fun num(s: CharSequence?) = s?.toString()?.let { clean(it) }?.toDoubleOrNull()
     private fun fmt(v: Double) = String.format(Locale.US, "%.2f", v)
 
     // ---------------------------------------------------------------- bottom-sheet order form
     private fun money(t: CharSequence?): Double? =
-        Regex("-?[0-9][0-9 ,]*\\.?[0-9]*").find(t?.toString()?.replace("\u00A0", " ") ?: "")
-            ?.value?.replace(" ", "")?.replace(",", "")?.toDoubleOrNull()
+        Regex("[-+]?[0-9]+\\.?[0-9]*").find(clean(t?.toString() ?: ""))?.value?.toDoubleOrNull()
 
     private fun expandSheet() {
         val sc = find("trade_dialog_scroll") ?: return
@@ -207,6 +208,9 @@ object AutoTrader {
             }
         }
         val px = pxOrNull ?: return abort("❌ อ่านราคาจากโบรกไม่ได้ — ยกเลิก")
+        // sanity: broker price must be close to the signal price (gold: within 3%)
+        if (abs(px - r.entry) > r.entry * 0.03)
+            return abort("❌ ราคาที่อ่านได้ (${fmt(px)}) ไม่สมเหตุผลเทียบกับสัญญาณ (${fmt(r.entry)}) — ยกเลิกเพื่อความปลอดภัย")
 
         var sl = r.sl; var tp = r.tp
         if (r.paxgPrices) { val off = px - r.entry; sl += off; tp += off }
@@ -217,6 +221,7 @@ object AutoTrader {
         val dist = abs(px - sl)
         val (lot, why) = lotFor(ctx, dist)
         if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
+        if (lot > 1.0) return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ — ยกเลิกเพื่อความปลอดภัย")
 
         setText(inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ"), fmt(lot))
         Thread.sleep(500)
