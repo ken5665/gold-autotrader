@@ -141,7 +141,8 @@ object AutoTrader {
         // 1) wake the screen and open MT5
         ctx.startActivity(Intent(ctx, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         Thread.sleep(1200)
-        val launch = ctx.packageManager.getLaunchIntentForPackage(PKG) ?: return "❌ ไม่พบแอป MT5"
+        val launch = ctx.packageManager.getLaunchIntentForPackage(PKG)
+            ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(PKG)
         ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         Thread.sleep(2500)
         if (root() == null) return "❌ เปิด MT5 ไม่ขึ้น (จอล็อกอยู่?) — ตั้งล็อกจอเป็น 'ไม่มี' ตอนให้บอทเทรด"
