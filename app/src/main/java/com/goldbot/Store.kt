@@ -7,57 +7,73 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 class Store(ctx: Context) {
     private val p: SharedPreferences = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
 
+    private fun d(k: String, def: Double) = p.getString(k, null)?.toDoubleOrNull() ?: def
+    private fun putD(k: String, v: Double) = p.edit().putString(k, v.toString()).apply()
+
     var running: Boolean
         get() = p.getBoolean("running", false)
         set(v) = p.edit().putBoolean("running", v).apply()
-
     var interval: String
         get() = p.getString("interval", "15m")!!
         set(v) = p.edit().putString("interval", v).apply()
+    var mode: String
+        get() = p.getString("mode", "Auto")!!
+        set(v) = p.edit().putString("mode", v).apply()
+    var newsMode: String
+        get() = p.getString("newsMode", "AVOID")!!
+        set(v) = p.edit().putString("newsMode", v).apply()
+    var newsList: String
+        get() = p.getString("newsList", "")!!
+        set(v) = p.edit().putString("newsList", v).apply()
 
-    var balance: Double
-        get() = p.getString("balance", "1000")!!.toDoubleOrNull() ?: 1000.0
-        set(v) = p.edit().putString("balance", v.toString()).apply()
+    var balance: Double get() = d("balance", 1000.0); set(v) = putD("balance", v)
+    var riskPct: Double get() = d("risk", 1.0); set(v) = putD("risk", v)
+    var tp1R: Double get() = d("tp1R", 1.0); set(v) = putD("tp1R", v)
+    var tp2R: Double get() = d("tp2R", 2.0); set(v) = putD("tp2R", v)
+    var contract: Double get() = d("contract", 100.0); set(v) = putD("contract", v)
+    var maxDayR: Double get() = d("maxDayR", 3.0); set(v) = putD("maxDayR", v)
+    var cost: Double get() = d("cost", 0.3); set(v) = putD("cost", v)
 
-    var riskPct: Double
-        get() = p.getString("risk", "1")!!.toDoubleOrNull() ?: 1.0
-        set(v) = p.edit().putString("risk", v.toString()).apply()
-
-    var rr: Double
-        get() = p.getString("rr", "2")!!.toDoubleOrNull() ?: 2.0
-        set(v) = p.edit().putString("rr", v.toString()).apply()
-
-    var contractSize: Double
-        get() = p.getString("contract", "100")!!.toDoubleOrNull() ?: 100.0
-        set(v) = p.edit().putString("contract", v.toString()).apply()
-
-    var useTrend: Boolean
-        get() = p.getBoolean("trend", true)
-        set(v) = p.edit().putBoolean("trend", v).apply()
-
-    var lastSignalTime: Long
-        get() = p.getLong("lastSig", 0)
-        set(v) = p.edit().putLong("lastSig", v).apply()
-
+    var lastEventTime: Long
+        get() = p.getLong("lastEvt", 0)
+        set(v) = p.edit().putLong("lastEvt", v).apply()
     var status: String
         get() = p.getString("status", "ยังไม่เริ่ม")!!
         set(v) = p.edit().putString("status", v).apply()
-
+    var dash: String
+        get() = p.getString("dash", "")!!
+        set(v) = p.edit().putString("dash", v).apply()
+    var report: String
+        get() = p.getString("report", "")!!
+        set(v) = p.edit().putString("report", v).apply()
     var lastScan: String
         get() = p.getString("scan", "")!!
         set(v) = p.edit().putString("scan", v).apply()
 
-    fun settings() = Settings(rr = rr, useTrend = useTrend)
+    /** "2026-12-05 20:30, 2026-12-10 20:30" (Bangkok time) → epoch millis */
+    fun newsTimes(): List<Long> {
+        val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("Asia/Bangkok") }
+        return newsList.split(",", "\n").mapNotNull {
+            val s = it.trim()
+            if (s.isEmpty()) null else try { f.parse(s)?.time } catch (_: Exception) { null }
+        }
+    }
+
+    fun cfg() = BrainCfg(
+        mode = mode, newsMode = newsMode, news = newsTimes(),
+        balance = balance, riskPct = riskPct, tp1R = tp1R, tp2R = tp2R,
+        contract = contract, maxDayR = maxDayR, cost = cost
+    )
 
     fun addLog(text: String) {
         val arr = JSONArray(p.getString("log", "[]"))
-        val o = JSONObject().put("t", System.currentTimeMillis()).put("m", text)
-        val out = JSONArray().put(o)
-        for (i in 0 until minOf(arr.length(), 49)) out.put(arr.get(i))
+        val out = JSONArray().put(JSONObject().put("t", System.currentTimeMillis()).put("m", text))
+        for (i in 0 until minOf(arr.length(), 59)) out.put(arr.get(i))
         p.edit().putString("log", out.toString()).apply()
     }
 

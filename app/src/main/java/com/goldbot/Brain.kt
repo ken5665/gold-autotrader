@@ -1,0 +1,533 @@
+package com.goldbot
+
+import java.util.Calendar
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * ULTRA brain — port of the "putti&skel ULTRA" TradingView script.
+ * Stateless: every check replays the fetched history bar by bar, so positions,
+ * statistics and the self-adapting strategy switches are always reproducible.
+ */
+data class BrainCfg(
+    val mode: String = "Auto",          // Auto, ALL, TREND, RANGE, BREAKOUT, POI, NEWS
+    val useCtx: Boolean = true, val minConf: Int = 55,
+    val adaptOn: Boolean = true, val adaptN: Int = 12, val adaptMin: Int = 5,
+    val useTf2: Boolean = true, val useTf3: Boolean = false,
+    val trFast: Int = 20, val trSlow: Int = 50,
+    val enFast: Int = 3, val enSlow: Int = 8,
+    val useSess: Boolean = true, val sessStartH: Int = 8, val sessEndH: Int = 24,
+    val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
+    val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
+    val cost: Double = 0.3,
+    val adxTrend: Double = 25.0, val adxRange: Double = 20.0,
+    val bbLen: Int = 20, val bbMult: Double = 2.0, val sqzPct: Double = 20.0, val sqzLook: Int = 120,
+    val poiStr: Double = 2.0, val maxPOI: Int = 3, val useVol: Boolean = true,
+    val needChoch: Boolean = true, val chochWin: Int = 5, val pivLen: Int = 5,
+    val newsMode: String = "AVOID",     // AVOID, TRADE, OFF
+    val news: List<Long> = emptyList(), val newsBefore: Int = 30, val newsAfter: Int = 30,
+    val closeB4: Boolean = true, val shockAtr: Double = 2.5, val shockPause: Int = 3,
+    val balance: Double = 1000.0, val riskPct: Double = 1.0, val compound: Boolean = true,
+    val contract: Double = 100.0, val maxDayR: Double = 3.0, val maxConsec: Int = 3, val coolBars: Int = 12,
+    val costIncluded: Boolean = true
+)
+
+data class BrainEvent(val time: Long, val kind: String, val side: Int, val module: String,
+                      val price: Double, val sl: Double, val tp1: Double, val tp2: Double,
+                      val lot: Double, val r: Double, val text: String)
+
+data class OpenPos(val side: Int, val module: String, val entry: Double, val sl: Double,
+                   val tp1: Double, val tp2: Double, val lot: Double, val hit1: Boolean, val time: Long)
+
+data class ModStat(val name: String, var n: Int = 0, var win: Int = 0, var r: Double = 0.0, var paused: Boolean = false)
+
+data class BrainResult(
+    val price: Double, val lastTime: Long, val regime: String, val regimeTxt: String,
+    val t1: Int, val t2: Int, val t3: Int, val confL: Double, val confS: Double,
+    val active: List<String>, val paused: List<String>, val guard: String,
+    val pos: OpenPos?, val equity: Double, val maxDD: Double, val dayR: Double,
+    val trades: Int, val wins: Int, val totalR: Double, val mods: List<ModStat>,
+    val events: List<BrainEvent>, val lastResult: String, val nextRiskUsd: Double
+)
+
+object Ind {
+    fun ema(src: DoubleArray, len: Int): DoubleArray {
+        val out = DoubleArray(src.size) { Double.NaN }
+        val k = 2.0 / (len + 1)
+        var e = Double.NaN
+        var cnt = 0
+        var sum = 0.0
+        for (i in src.indices) {
+            val v = src[i]
+            if (v.isNaN()) continue
+            if (e.isNaN()) {
+                sum += v; cnt++
+                if (cnt == len) { e = sum / len; out[i] = e }
+            } else {
+                e = v * k + e * (1 - k); out[i] = e
+            }
+        }
+        return out
+    }
+
+    fun rma(src: DoubleArray, len: Int): DoubleArray {
+        val out = DoubleArray(src.size) { Double.NaN }
+        var r = Double.NaN
+        var cnt = 0
+        var sum = 0.0
+        for (i in src.indices) {
+            val v = src[i]
+            if (v.isNaN()) continue
+            if (r.isNaN()) {
+                sum += v; cnt++
+                if (cnt == len) { r = sum / len; out[i] = r }
+            } else {
+                r = (r * (len - 1) + v) / len; out[i] = r
+            }
+        }
+        return out
+    }
+
+    fun sma(src: DoubleArray, len: Int): DoubleArray {
+        val out = DoubleArray(src.size) { Double.NaN }
+        var sum = 0.0
+        var cnt = 0
+        for (i in src.indices) {
+            if (src[i].isNaN()) { sum = 0.0; cnt = 0; continue }
+            sum += src[i]; cnt++
+            if (cnt > len) { sum -= src[i - len]; cnt = len }
+            if (cnt == len) out[i] = sum / len
+        }
+        return out
+    }
+
+    fun stdev(src: DoubleArray, len: Int): DoubleArray {
+        val m = sma(src, len)
+        val out = DoubleArray(src.size) { Double.NaN }
+        for (i in src.indices) {
+            if (m[i].isNaN()) continue
+            var s = 0.0
+            for (k in i - len + 1..i) s += (src[k] - m[i]) * (src[k] - m[i])
+            out[i] = sqrt(s / len)
+        }
+        return out
+    }
+
+    fun tr(cs: List<Candle>) = DoubleArray(cs.size) { i ->
+        if (i == 0) cs[i].h - cs[i].l
+        else max(cs[i].h - cs[i].l, max(abs(cs[i].h - cs[i - 1].c), abs(cs[i].l - cs[i - 1].c)))
+    }
+
+    fun rsi(close: DoubleArray, len: Int): DoubleArray {
+        val up = DoubleArray(close.size) { if (it == 0) Double.NaN else max(close[it] - close[it - 1], 0.0) }
+        val dn = DoubleArray(close.size) { if (it == 0) Double.NaN else max(close[it - 1] - close[it], 0.0) }
+        val ru = rma(up, len)
+        val rd = rma(dn, len)
+        return DoubleArray(close.size) {
+            if (ru[it].isNaN()) Double.NaN else if (rd[it] == 0.0) 100.0 else 100 - 100 / (1 + ru[it] / rd[it])
+        }
+    }
+
+    /** returns Triple(diPlus, diMinus, adx) */
+    fun dmi(cs: List<Candle>, len: Int): Triple<DoubleArray, DoubleArray, DoubleArray> {
+        val n = cs.size
+        val pdm = DoubleArray(n) { Double.NaN }
+        val mdm = DoubleArray(n) { Double.NaN }
+        for (i in 1 until n) {
+            val up = cs[i].h - cs[i - 1].h
+            val dn = cs[i - 1].l - cs[i].l
+            pdm[i] = if (up > dn && up > 0) up else 0.0
+            mdm[i] = if (dn > up && dn > 0) dn else 0.0
+        }
+        val trr = tr(cs).also { it[0] = Double.NaN }
+        val tru = rma(trr, len)
+        val p = rma(pdm, len)
+        val m = rma(mdm, len)
+        val plus = DoubleArray(n) { if (tru[it].isNaN() || tru[it] == 0.0) Double.NaN else 100 * p[it] / tru[it] }
+        val minus = DoubleArray(n) { if (tru[it].isNaN() || tru[it] == 0.0) Double.NaN else 100 * m[it] / tru[it] }
+        val dx = DoubleArray(n) {
+            if (plus[it].isNaN()) Double.NaN else {
+                val s = plus[it] + minus[it]
+                abs(plus[it] - minus[it]) / (if (s == 0.0) 1.0 else s)
+            }
+        }
+        val adx = rma(dx, len).map { if (it.isNaN()) it else it * 100 }.toDoubleArray()
+        return Triple(plus, minus, adx)
+    }
+
+    /** % of the previous `len` values that are <= current value (TradingView ta.percentrank). */
+    fun percentrank(src: DoubleArray, len: Int): DoubleArray {
+        val out = DoubleArray(src.size) { Double.NaN }
+        for (i in len until src.size) {
+            if (src[i].isNaN()) continue
+            var c = 0
+            var ok = true
+            for (k in i - len until i) {
+                if (src[k].isNaN()) { ok = false; break }
+                if (src[k] <= src[i]) c++
+            }
+            if (ok) out[i] = c * 100.0 / len
+        }
+        return out
+    }
+
+    fun highest(v: DoubleArray, i: Int, len: Int): Double {
+        var m = Double.NEGATIVE_INFINITY
+        for (k in max(0, i - len + 1)..i) m = max(m, v[k])
+        return m
+    }
+
+    fun lowest(v: DoubleArray, i: Int, len: Int): Double {
+        var m = Double.POSITIVE_INFINITY
+        for (k in max(0, i - len + 1)..i) m = min(m, v[k])
+        return m
+    }
+}
+
+class Brain(private val c: BrainCfg) {
+
+    private val names = listOf("TREND", "RANGE", "BREAKOUT", "POI", "NEWS")
+
+    private class Zone(val top: Double, val bot: Double, var used: Boolean = false)
+
+    /** Trend of a higher TF using only HTF bars fully closed before `t`. */
+    private class Htf(cs: List<Candle>, fast: Int, slow: Int) {
+        val ct = cs.map { it.ct }
+        val cl = cs.map { it.c }.toDoubleArray()
+        val ef = Ind.ema(cl, fast)
+        val es = Ind.ema(cl, slow)
+        var j = -1
+        fun at(t: Long): Int {
+            while (j + 1 < ct.size && ct[j + 1] <= t) j++
+            if (j < 0 || es[j].isNaN()) return 0
+            return if (cl[j] > es[j] && ef[j] > es[j]) 1 else if (cl[j] < es[j] && ef[j] < es[j]) -1 else 0
+        }
+    }
+
+    private fun bkk(t: Long): Calendar = Calendar.getInstance(TimeZone.getTimeZone("Asia/Bangkok")).apply { timeInMillis = t }
+
+    private fun newsNear(t0: Long, t1: Long): Boolean {
+        if (c.newsMode == "OFF") return false
+        for (nt in c.news) if (t1 >= nt - c.newsBefore * 60_000L && t0 <= nt + c.newsAfter * 60_000L) return true
+        return false
+    }
+
+    fun run(cs: List<Candle>, htf1: List<Candle>, htf2: List<Candle>): BrainResult {
+        val n = cs.size
+        val o = DoubleArray(n) { cs[it].o }
+        val h = DoubleArray(n) { cs[it].h }
+        val l = DoubleArray(n) { cs[it].l }
+        val cl = DoubleArray(n) { cs[it].c }
+        val vol = DoubleArray(n) { cs[it].v }
+        val atr = Ind.rma(Ind.tr(cs), c.atrLen)
+        val rsi = Ind.rsi(cl, 14)
+        val (diP, diM, adx) = Ind.dmi(cs, 14)
+        val volMA = Ind.sma(vol, 20)
+        val eF = Ind.ema(cl, c.enFast)
+        val eS = Ind.ema(cl, c.enSlow)
+        val e21 = Ind.ema(cl, 21)
+        val trF = Ind.ema(cl, c.trFast)
+        val trS = Ind.ema(cl, c.trSlow)
+        val bbM = Ind.sma(cl, c.bbLen)
+        val sd = Ind.stdev(cl, c.bbLen)
+        val bbU = DoubleArray(n) { bbM[it] + c.bbMult * sd[it] }
+        val bbL = DoubleArray(n) { bbM[it] - c.bbMult * sd[it] }
+        val bbw = DoubleArray(n) { (bbU[it] - bbL[it]) / bbM[it] }
+        val rank = Ind.percentrank(bbw, c.sqzLook)
+        val H1 = Htf(htf1, c.trFast, c.trSlow)
+        val H2 = Htf(htf2, c.trFast, c.trSlow)
+        val L = c.pivLen
+
+        // state
+        var lastPH = Double.NaN; var lastPL = Double.NaN
+        var phUsed = false; var plUsed = false; var stTrend = 0
+        val buyZ = ArrayList<Zone>(); val sellZ = ArrayList<Zone>()
+        var armBuy = -1; var armSell = -1
+        var lastShock = -1; var shH = 0.0; var shL = 0.0; var shDir = 0; var shBar = -1
+        var lastSqz = -1
+
+        var tDir = 0; var tMod = -1; var tEntry = 0.0; var tSL = 0.0; var tTP1 = 0.0; var tTP2 = 0.0
+        var tRisk = 0.0; var tR1 = 0.0; var tR2 = 0.0; var tHit1 = false; var tBar = -1
+        var tUsd = 0.0; var tLot = 0.0; var tTime = 0L
+
+        var equity = c.balance; var peak = c.balance; var maxDD = 0.0
+        var sN = 0; var sWin = 0; var sR = 0.0
+        val mods = names.map { ModStat(it) }
+        val perf = List(5) { ArrayList<Double>() }
+        var dayR = 0.0; var dayKey = -1; var consec = 0; var coolUntil = -1
+        val events = ArrayList<BrainEvent>()
+        var lastResult = "—"
+        val p = c.tp1Pct / 100.0
+
+        var regKind = "trans"; var regDir = 0; var t1 = 0; var t2 = 0; var t3 = 0
+        var confL = 50.0; var confS = 50.0
+        var dayStop = false; var cooling = false; var newsBlock = false; var inSess = true
+
+        fun perfOk(m: Int): Boolean {
+            val rs = perf[m]
+            return !c.adaptOn || rs.size < c.adaptMin || rs.sum() > 0
+        }
+
+        fun regimeOk(m: Int): Boolean = when (c.mode) {
+            "Auto" -> when (m) {
+                0 -> regKind == "trend"
+                1 -> regKind == "range"
+                2 -> regKind == "squeeze" || regKind == "trans" || regKind == "trend"
+                3 -> regKind != "shock"
+                else -> regKind == "shock"
+            }
+            "ALL" -> true
+            else -> names.indexOf(c.mode) == m
+        }
+
+        fun allowed(m: Int) = regimeOk(m) && perfOk(m)
+
+        fun conf(side: Int): Double {
+            var s = 50.0
+            s += if (t1 == side) 5 else -5
+            s += if (t2 == side) 8 else -8
+            s += if (t3 == side) 7 else -7
+            s += if (stTrend == side) 12.0 else if (stTrend == -side) -12.0 else 0.0
+            s += if (regDir == side) 10.0 else if (regKind == "range") -10.0 else if (regKind == "shock") -12.0 else 0.0
+            return max(0.0, min(100.0, s))
+        }
+
+        for (i in 0 until n) {
+            val t = cs[i].t
+            val a = atr[i]
+            val cal = bkk(t)
+            val dk = cal.get(Calendar.YEAR) * 10000 + cal.get(Calendar.MONTH) * 100 + cal.get(Calendar.DAY_OF_MONTH)
+            if (dk != dayKey) { dayKey = dk; dayR = 0.0 }
+            val hr = cal.get(Calendar.HOUR_OF_DAY)
+            inSess = !c.useSess || (hr >= c.sessStartH && hr < c.sessEndH)
+
+            // trends (previous closed bar of each TF)
+            t1 = if (i > 0 && !trS[i - 1].isNaN()) {
+                if (cl[i - 1] > trS[i - 1] && trF[i - 1] > trS[i - 1]) 1
+                else if (cl[i - 1] < trS[i - 1] && trF[i - 1] < trS[i - 1]) -1 else 0
+            } else 0
+            t2 = H1.at(t)
+            t3 = H2.at(t)
+            val trendUp = t1 == 1 && (!c.useTf2 || t2 == 1) && (!c.useTf3 || t3 == 1)
+            val trendDn = t1 == -1 && (!c.useTf2 || t2 == -1) && (!c.useTf3 || t3 == -1)
+
+            // shock
+            val isShock = i > 0 && !atr[i - 1].isNaN() && (h[i] - l[i]) > atr[i - 1] * c.shockAtr
+            if (isShock) { lastShock = i; shH = h[i]; shL = l[i]; shDir = if (cl[i] > o[i]) 1 else -1; shBar = i }
+            val inShockPause = lastShock >= 0 && i > lastShock && i - lastShock <= c.shockPause
+            val isSqz = !rank[i].isNaN() && rank[i] <= c.sqzPct
+            if (isSqz) lastSqz = i
+
+            regDir = if (!adx[i].isNaN() && adx[i] >= c.adxTrend) (if (diP[i] > diM[i]) 1 else -1) else 0
+            regKind = when {
+                c.newsMode != "OFF" && (inShockPause || isShock) -> "shock"
+                !adx[i].isNaN() && adx[i] >= c.adxTrend -> "trend"
+                isSqz -> "squeeze"
+                !adx[i].isNaN() && adx[i] < c.adxRange -> "range"
+                else -> "trans"
+            }
+
+            // structure
+            if (i >= 2 * L) {
+                val pi = i - L
+                var isH = true; var isL = true
+                for (k in pi - L..pi + L) {
+                    if (k == pi) continue
+                    if (if (k < pi) h[k] >= h[pi] else h[k] > h[pi]) isH = false
+                    if (if (k < pi) l[k] <= l[pi] else l[k] < l[pi]) isL = false
+                }
+                if (isH) { lastPH = h[pi]; phUsed = false }
+                if (isL) { lastPL = l[pi]; plUsed = false }
+            }
+            val brkUp = !lastPH.isNaN() && !phUsed && cl[i] > lastPH
+            val brkDn = !lastPL.isNaN() && !plUsed && cl[i] < lastPL
+            if (brkUp) { phUsed = true; stTrend = 1 }
+            if (brkDn) { plUsed = true; stTrend = -1 }
+
+            // POI zones
+            var poiBuyHit = false; var poiSellHit = false
+            run {
+                var k = buyZ.size - 1
+                while (k >= 0) {
+                    val z = buyZ[k]
+                    if (cl[i] < z.bot) buyZ.removeAt(k)
+                    else if (!z.used && l[i] < z.bot && cl[i] > o[i]) { z.used = true; poiBuyHit = true }
+                    k--
+                }
+                k = sellZ.size - 1
+                while (k >= 0) {
+                    val z = sellZ[k]
+                    if (cl[i] > z.top) sellZ.removeAt(k)
+                    else if (!z.used && h[i] > z.top && cl[i] < o[i]) { z.used = true; poiSellHit = true }
+                    k--
+                }
+            }
+            val volOk = !c.useVol || volMA[i].isNaN() || vol[i] > volMA[i]
+            if (!a.isNaN() && i > 0 && !isShock) {
+                if (cl[i] > o[i] && cl[i] - o[i] > a * c.poiStr && volOk) {
+                    buyZ.add(Zone(max(o[i - 1], cl[i - 1]) + a * 0.2, min(o[i - 1], cl[i - 1]) - a * 0.3))
+                    if (buyZ.size > c.maxPOI) buyZ.removeAt(0)
+                }
+                if (cl[i] < o[i] && o[i] - cl[i] > a * c.poiStr && volOk) {
+                    sellZ.add(Zone(max(o[i - 1], cl[i - 1]) + a * 0.3, min(o[i - 1], cl[i - 1]) - a * 0.2))
+                    if (sellZ.size > c.maxPOI) sellZ.removeAt(0)
+                }
+            }
+            if (poiBuyHit) { armBuy = i; armSell = -1 }
+            if (poiSellHit) { armSell = i; armBuy = -1 }
+            var poiLong = false; var poiShort = false
+            if (!c.needChoch) { poiLong = poiBuyHit; poiShort = poiSellHit } else {
+                if (armBuy >= 0 && brkUp && i - armBuy <= c.chochWin) { poiLong = true; armBuy = -1 }
+                if (armSell >= 0 && brkDn && i - armSell <= c.chochWin) { poiShort = true; armSell = -1 }
+                if (armBuy >= 0 && i - armBuy > c.chochWin) armBuy = -1
+                if (armSell >= 0 && i - armSell > c.chochWin) armSell = -1
+            }
+
+            confL = conf(1); confS = conf(-1)
+            if (a.isNaN()) continue
+
+            // ---------------- manage open position
+            dayStop = dayR <= -c.maxDayR
+            cooling = coolUntil >= 0 && i < coolUntil
+            val inNews = newsNear(t, cs[i].ct)
+            newsBlock = c.newsMode != "OFF" && (inNews || inShockPause || isShock)
+
+            if (tDir != 0 && i > tBar) {
+                var exit = false; var exitR = 0.0; var txt = ""; var px = 0.0
+                val slT = if (tDir == 1) l[i] <= tSL else h[i] >= tSL
+                val t1T = if (tDir == 1) h[i] >= tTP1 else l[i] <= tTP1
+                val t2T = if (tDir == 1) h[i] >= tTP2 else l[i] <= tTP2
+                if (!tHit1) {
+                    if (slT) { exit = true; exitR = -1.0; txt = "SL ❌"; px = tSL }
+                    else if (t1T) {
+                        tHit1 = true
+                        if (t2T) { exit = true; exitR = p * tR1 + (1 - p) * tR2; txt = "TP2 ✅"; px = tTP2 }
+                        else if (p >= 1.0) { exit = true; exitR = tR1; txt = "TP1 ✅"; px = tTP1 }
+                        else {
+                            if (c.moveBE) tSL = tEntry
+                            events.add(BrainEvent(t, "TP1", tDir, names[tMod], tTP1, tSL, tTP1, tTP2, tLot, tR1,
+                                "TP1 ✓ ปิด ${c.tp1Pct}% แล้วเลื่อน SL มาที่ทุน"))
+                        }
+                    }
+                } else {
+                    if (slT) { exit = true; exitR = p * tR1 + (1 - p) * ((tSL - tEntry) * tDir / tRisk); txt = if (c.moveBE) "TP1 → BE" else "TP1 → SL"; px = tSL }
+                    else if (t2T) { exit = true; exitR = p * tR1 + (1 - p) * tR2; txt = "TP2 ✅"; px = tTP2 }
+                }
+                if (!exit && c.closeB4 && newsNear(cs[i].ct, cs[i].ct + (cs[i].ct - t))) {
+                    val openR = (cl[i] - tEntry) * tDir / tRisk
+                    exit = true; exitR = if (tHit1) p * tR1 + (1 - p) * openR else openR
+                    txt = "ปิดก่อนข่าว 📰"; px = cl[i]
+                }
+                if (exit) {
+                    val net = exitR - (if (c.costIncluded) c.cost / tRisk else 0.0)
+                    val rs = perf[tMod]
+                    rs.add(net); if (rs.size > c.adaptN) rs.removeAt(0)
+                    dayR += net
+                    consec = if (net < 0) consec + 1 else 0
+                    if (consec >= c.maxConsec) { coolUntil = i + c.coolBars; consec = 0 }
+                    equity += net * tUsd
+                    peak = max(peak, equity)
+                    maxDD = max(maxDD, (peak - equity) / peak * 100)
+                    sN++; sR += net
+                    val ms = mods[tMod]
+                    ms.n++; ms.r += net
+                    if (net > 0) { sWin++; ms.win++ }
+                    lastResult = "${names[tMod]} $txt (%.2fR)".format(net)
+                    events.add(BrainEvent(t, "EXIT", tDir, names[tMod], px, tSL, tTP1, tTP2, tLot, net,
+                        "$txt %.2fR (≈ $%.2f)".format(net, net * tUsd)))
+                    tDir = 0
+                }
+            }
+            dayStop = dayR <= -c.maxDayR
+            cooling = coolUntil >= 0 && i < coolUntil
+
+            // ---------------- look for a new trade
+            if (tDir != 0 || !inSess || dayStop || cooling) continue
+            var cDir = 0; var cMod = -1; var cSL = 0.0; var cTP1 = Double.NaN; var cTP2 = Double.NaN
+            fun clampSL(entry: Double, raw: Double, d: Int): Double {
+                val dist = max(a * c.minSlAtr, min(a * c.maxSlAtr, abs(entry - raw)))
+                return entry - d * dist
+            }
+            fun confOk(d: Int) = !c.useCtx || (if (d == 1) confL else confS) >= c.minConf
+            val lo5 = Ind.lowest(l, i, 5); val hi5 = Ind.highest(h, i, 5)
+            val lo8 = Ind.lowest(l, i, 8); val hi8 = Ind.highest(h, i, 8)
+            val xUp = i > 0 && eF[i] > eS[i] && eF[i - 1] <= eS[i - 1]
+            val xDn = i > 0 && eF[i] < eS[i] && eF[i - 1] >= eS[i - 1]
+            val sqzRecent = !isSqz && lastSqz >= 0 && i - lastSqz <= 3
+            val dcH = if (i >= 20) Ind.highest(h, i - 1, 20) else Double.NaN
+            val dcL = if (i >= 20) Ind.lowest(l, i - 1, 20) else Double.NaN
+
+            val newsL = c.newsMode == "TRADE" && shBar >= 0 && i - shBar in 1..2 && shDir == 1 && cl[i] > shH
+            val newsS = c.newsMode == "TRADE" && shBar >= 0 && i - shBar in 1..2 && shDir == -1 && cl[i] < shL
+            val trendL = xUp && trendUp && lo5 <= e21[i] && cl[i] > e21[i]
+            val trendS = xDn && trendDn && hi5 >= e21[i] && cl[i] < e21[i]
+            val rangeL = !bbL[i].isNaN() && l[i] <= bbL[i] && cl[i] > bbL[i] && cl[i] > o[i] && rsi[i] < 45
+            val rangeS = !bbU[i].isNaN() && h[i] >= bbU[i] && cl[i] < bbU[i] && cl[i] < o[i] && rsi[i] > 55
+            val brkL = sqzRecent && cl[i] > dcH && cl[i] > o[i] && volOk
+            val brkS = sqzRecent && cl[i] < dcL && cl[i] < o[i] && volOk
+
+            if ((newsL || newsS) && allowed(4) && !inNews) {
+                cDir = if (newsL) 1 else -1; cMod = 4; cSL = clampSL(cl[i], (shH + shL) / 2, cDir); shBar = -1
+            }
+            if (cMod == -1 && !newsBlock && allowed(3) && (poiLong || poiShort) && confOk(if (poiLong) 1 else -1)) {
+                cDir = if (poiLong) 1 else -1; cMod = 3
+                cSL = clampSL(cl[i], (if (cDir == 1) lo8 else hi8) - cDir * a * 0.2, cDir)
+            }
+            if (cMod == -1 && !newsBlock && allowed(2) && (brkL || brkS) && confOk(if (brkL) 1 else -1)) {
+                cDir = if (brkL) 1 else -1; cMod = 2
+                cSL = clampSL(cl[i], if (cDir == 1) min(l[i], bbM[i]) - a * 0.2 else max(h[i], bbM[i]) + a * 0.2, cDir)
+            }
+            if (cMod == -1 && !newsBlock && allowed(0) && (trendL || trendS) && confOk(if (trendL) 1 else -1)) {
+                cDir = if (trendL) 1 else -1; cMod = 0
+                cSL = clampSL(cl[i], (if (cDir == 1) lo5 else hi5) - cDir * a * 0.2, cDir)
+            }
+            if (cMod == -1 && !newsBlock && allowed(1) && (rangeL || rangeS) && regDir == 0) {
+                val d = if (rangeL) 1 else -1
+                val sl = clampSL(cl[i], (if (d == 1) l[i] else h[i]) - d * a * 0.5, d)
+                val risk = abs(cl[i] - sl)
+                if ((bbM[i] - cl[i]) * d >= risk * 0.6) {
+                    cDir = d; cMod = 1; cSL = sl; cTP1 = bbM[i]; cTP2 = if (d == 1) bbU[i] else bbL[i]
+                }
+            }
+            if (cMod != -1) {
+                val risk = abs(cl[i] - cSL)
+                tDir = cDir; tMod = cMod; tEntry = cl[i]; tSL = cSL; tRisk = risk
+                tTP1 = if (cTP1.isNaN()) cl[i] + cDir * risk * c.tp1R else cTP1
+                tTP2 = if (cTP2.isNaN()) cl[i] + cDir * risk * c.tp2R else cTP2
+                tR1 = abs(tTP1 - cl[i]) / risk; tR2 = abs(tTP2 - cl[i]) / risk
+                tHit1 = false; tBar = i; tTime = t
+                tUsd = (if (c.compound) equity else c.balance) * c.riskPct / 100
+                tLot = floor(tUsd / (risk * c.contract) / 0.01) * 0.01
+                events.add(BrainEvent(t, "ENTRY", cDir, names[cMod], cl[i], tSL, tTP1, tTP2, tLot, 0.0,
+                    "%s %s @%.2f SL %.2f TP1 %.2f TP2 %.2f lot %.2f".format(
+                        if (cDir == 1) "BUY" else "SELL", names[cMod], cl[i], tSL, tTP1, tTP2, tLot)))
+            }
+        }
+
+        val regTxt = when (regKind) {
+            "shock" -> "ช็อก/ข่าว ⚡"
+            "trend" -> if (regDir == 1) "Trend ขาขึ้น 📈" else "Trend ขาลง 📉"
+            "squeeze" -> "บีบตัว รอระเบิด 🧨"
+            "range" -> "ออกข้าง 〰️"
+            else -> "กำลังเปลี่ยนเฟส ⚖️"
+        }
+        mods.forEachIndexed { k, m -> m.paused = !perfOk(k) }
+        val active = (0..4).filter { allowed(it) && (it != 4 || c.newsMode == "TRADE") }.map { names[it] }
+        val guard = when {
+            dayStop -> "🛑 หยุดวันนี้ (ขาดทุนถึงลิมิต)"
+            cooling -> "😮‍💨 พักหลังแพ้ติดกัน"
+            newsBlock -> "📰 ช่วงข่าว/ช็อก"
+            !inSess -> "นอกเวลาเทรด"
+            else -> "✅ พร้อมเทรด"
+        }
+        val pos = if (tDir != 0) OpenPos(tDir, names[tMod], tEntry, tSL, tTP1, tTP2, tLot, tHit1, tTime) else null
+        return BrainResult(cl.last(), cs.last().t, regKind, regTxt, t1, t2, t3, confL, confS,
+            active, mods.filter { it.paused }.map { it.name }, guard, pos, equity, maxDD, dayR,
+            sN, sWin, sR, mods, events, lastResult,
+            (if (c.compound) equity else c.balance) * c.riskPct / 100)
+    }
+}

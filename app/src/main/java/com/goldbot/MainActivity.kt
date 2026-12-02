@@ -39,6 +39,8 @@ class MainActivity : Activity() {
     private lateinit var statusTv: TextView
     private lateinit var runBtn: Button
     private lateinit var logTv: TextView
+    private lateinit var dashTv: TextView
+    private lateinit var reportTv: TextView
     private lateinit var scanTv: TextView
     private val ui = Handler(Looper.getMainLooper())
     private val dp get() = resources.displayMetrics.density
@@ -56,53 +58,63 @@ class MainActivity : Activity() {
             setBackgroundColor(BG)
         }
         root.addView(text("⚡ Gold AutoTrader", 22f, TXT, bold = true))
-        root.addView(text("หาโซนทองคำอัตโนมัติ + แจ้งเตือนจุดเข้า (เวอร์ชัน 1)", 13f, MUT))
+        root.addView(text("สมอง ULTRA: อ่านสภาพตลาด เลือกท่าเอง บริหารเงิน รับมือข่าว (v2)", 13f, MUT))
 
-        // ---- status card
+        // ---- status / brain card
         val stCard = card()
         statusTv = text("", 14f, TXT)
         stCard.addView(statusTv)
+        dashTv = text("", 13f, TXT)
+        stCard.addView(dashTv)
         runBtn = button("") { toggleRun() }
         stCard.addView(runBtn)
         stCard.addView(button("เช็คตลาดตอนนี้") { checkNow() })
         root.addView(stCard)
 
+        // ---- report card
+        val rp = card()
+        rp.addView(text("ผลย้อนหลัง (จำลองจากกราฟ ~1000 แท่ง หักต้นทุนแล้ว)", 15f, ACC, bold = true))
+        reportTv = text("", 13f, TXT).apply { typeface = Typeface.MONOSPACE }
+        rp.addView(reportTv)
+        root.addView(rp)
+
         // ---- settings card
         val set = card()
-        set.addView(text("ตั้งค่า", 16f, ACC, bold = true))
+        set.addView(text("ตั้งค่าสมอง", 16f, ACC, bold = true))
+        set.addView(text("ท่าเทรด", 13f, MUT))
+        set.addView(choices(listOf("Auto" to "Auto", "ALL" to "ทุกท่า", "TREND" to "Trend", "RANGE" to "Range",
+            "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News"), st.mode) { st.mode = it })
+        set.addView(text("Auto = อ่านสภาพตลาดแล้วเลือกท่าเอง · ทุกท่า = เข้าบ่อยขึ้น เสี่ยงขึ้น", 12f, MUT))
+        set.addView(text("ไทม์เฟรม", 13f, MUT))
+        set.addView(choices(listOf("1m", "5m", "15m", "30m", "1h", "4h").map { it to it }, st.interval) { st.interval = it })
+        set.addView(text("รับมือข่าว", 13f, MUT))
+        set.addView(choices(listOf("AVOID" to "หลบข่าว", "TRADE" to "เทรดตามแรงข่าว", "OFF" to "ไม่สนข่าว"), st.newsMode) { st.newsMode = it })
+        set.addView(text("ตารางข่าวแรง (เวลาไทย) บรรทัดละ 1 ข่าว เช่น 2026-12-05 20:30", 13f, MUT))
+        val news = EditText(this).apply {
+            setText(st.newsList)
+            setTextColor(TXT)
+            minLines = 2
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        set.addView(news)
         val bal = field(set, "เงินในบัญชี (USD)", st.balance)
         val risk = field(set, "ความเสี่ยงต่อไม้ (%)", st.riskPct)
-        val rr = field(set, "Risk : Reward", st.rr)
-        val cs = field(set, "ขนาดสัญญา 1 lot (ออนซ์, ปกติ 100)", st.contractSize)
-        set.addView(text("ไทม์เฟรม", 13f, MUT))
-        val tfRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val tfButtons = mutableListOf<Button>()
-        for (tf in listOf("5m", "15m", "30m", "1h", "4h")) {
-            val b = Button(this)
-            b.text = tf
-            b.isAllCaps = false
-            b.setOnClickListener {
-                st.interval = tf
-                tfButtons.forEach { x -> x.setTextColor(if (x.text == tf) ACC else TXT) }
-            }
-            b.setTextColor(if (st.interval == tf) ACC else TXT)
-            tfButtons.add(b)
-            tfRow.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }
-        set.addView(tfRow)
-        val trend = Switch(this).apply {
-            text = "กรองเทรนด์ด้วย EMA200"
-            setTextColor(TXT)
-            isChecked = st.useTrend
-            setOnCheckedChangeListener { _, v -> st.useTrend = v }
-        }
-        set.addView(trend)
+        val tp1 = field(set, "TP1 (× ความเสี่ยง)", st.tp1R)
+        val tp2 = field(set, "TP2 (× ความเสี่ยง)", st.tp2R)
+        val dayR = field(set, "หยุดวันนั้นเมื่อขาดทุนถึง (R)", st.maxDayR)
+        val cost = field(set, "Spread + ค่าใช้จ่ายต่อไม้ (ดอลลาร์ต่อออนซ์)", st.cost)
+        val cs = field(set, "ขนาดสัญญา 1 lot (ออนซ์, ปกติ 100)", st.contract)
         set.addView(button("บันทึกค่า") {
             st.balance = bal.text.toString().toDoubleOrNull() ?: st.balance
             st.riskPct = risk.text.toString().toDoubleOrNull() ?: st.riskPct
-            st.rr = rr.text.toString().toDoubleOrNull() ?: st.rr
-            st.contractSize = cs.text.toString().toDoubleOrNull() ?: st.contractSize
-            toast("บันทึกแล้ว")
+            st.tp1R = tp1.text.toString().toDoubleOrNull() ?: st.tp1R
+            st.tp2R = tp2.text.toString().toDoubleOrNull() ?: st.tp2R
+            st.maxDayR = dayR.text.toString().toDoubleOrNull() ?: st.maxDayR
+            st.cost = cost.text.toString().toDoubleOrNull() ?: st.cost
+            st.contract = cs.text.toString().toDoubleOrNull() ?: st.contract
+            st.newsList = news.text.toString()
+            toast("บันทึกแล้ว · ข่าว ${st.newsTimes().size} รายการ")
+            checkNow()
         })
         root.addView(set)
 
@@ -136,13 +148,13 @@ class MainActivity : Activity() {
 
         // ---- log
         val lg = card()
-        lg.addView(text("ประวัติสัญญาณ", 16f, ACC, bold = true))
+        lg.addView(text("ประวัติ (เข้า / TP1 / ปิดไม้)", 16f, ACC, bold = true))
         logTv = text("", 13f, TXT)
         lg.addView(logTv)
         lg.addView(button("ล้างประวัติ") { st.clearLog(); refresh() })
         root.addView(lg)
 
-        root.addView(text("⚠️ เป็นเครื่องมือช่วยหาจุดเข้า ไม่รับประกันกำไร ราคาจากตลาด PAXG/USDT อาจต่างจากราคาในโบรกเล็กน้อย ให้ใช้ระยะ SL (\$) เป็นหลัก ทดสอบกับบัญชี Demo ก่อนเสมอ", 12f, MUT))
+        root.addView(text("⚠️ เป็นเครื่องมือช่วยหาจุดเข้า ไม่รับประกันกำไร ผลย้อนหลังไม่รับประกันอนาคต ราคาจาก PAXG/USDT อาจต่างจากโบรกเล็กน้อย ให้ใช้ระยะ SL (\$) เป็นหลัก ทดสอบกับบัญชี Demo ก่อนเสมอ", 12f, MUT))
 
         setContentView(ScrollView(this).apply { setBackgroundColor(BG); addView(root) })
         refresh()
@@ -165,6 +177,8 @@ class MainActivity : Activity() {
         statusTv.text = (if (st.running) "🟢 บอทกำลังเฝ้าตลาด\n" else "⏸️ บอทหยุดอยู่\n") + st.status
         runBtn.text = if (st.running) "หยุดบอท" else "เริ่มบอท"
         runBtn.setTextColor(if (st.running) DN else UP)
+        dashTv.text = st.dash
+        reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
         val logs = st.logs()
         logTv.text = if (logs.isEmpty()) "ยังไม่มีสัญญาณ" else logs.joinToString("\n\n")
         val s = st.lastScan
@@ -250,6 +264,30 @@ class MainActivity : Activity() {
         }
         parent.addView(e)
         return e
+    }
+
+    private fun choices(opts: List<Pair<String, String>>, current: String, onPick: (String) -> Unit): View {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val btns = mutableListOf<Pair<String, Button>>()
+        opts.chunked(4).forEach { row ->
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.forEach { (key, label) ->
+                val b = Button(this)
+                b.text = label
+                b.isAllCaps = false
+                b.textSize = 12f
+                b.setTextColor(if (key == current) ACC else TXT)
+                b.setOnClickListener {
+                    onPick(key)
+                    btns.forEach { (k, x) -> x.setTextColor(if (k == key) ACC else TXT) }
+                }
+                btns.add(key to b)
+                r.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            repeat(4 - row.size) { r.addView(View(this), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+            wrap.addView(r)
+        }
+        return wrap
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()

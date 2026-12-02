@@ -58,37 +58,76 @@ class SignalService : Service() {
             }
         }
 
-        /** One check: fetch candles, analyze, notify if a new signal appeared. Returns status text. */
+        private fun arrow(v: Int) = when (v) { 1 -> "▲"; -1 -> "▼"; else -> "■" }
+
+        /** One check: fetch candles, run the brain, notify new events. Returns status text. */
         fun checkOnce(ctx: Context, notifyNew: Boolean): String {
             val st = Store(ctx)
-            val cs = Market.candles(st.interval)
-            if (cs.size < 260) return "ข้อมูลราคาไม่พอ"
-            val an = ZoneEngine.analyze(cs, st.settings())
+            val tf = st.interval
+            val (h1, h2) = Market.higher(tf)
+            val cs = Market.candles(tf, 1000)
+            if (cs.size < 300) return "ข้อมูลราคาไม่พอ"
+            val c1 = Market.candles(h1, 500)
+            val c2 = Market.candles(h2, 500)
+            val r = Brain(st.cfg()).run(cs, c1, c2)
             val f = SimpleDateFormat("HH:mm", Locale.getDefault())
-            val trend = when (an.trendUp) { true -> "ขาขึ้น"; false -> "ขาลง"; null -> "-" }
-            val status = "ทอง ~%.2f · TF %s · เทรนด์ %s · โซนซื้อ %d · โซนขาย %d · เช็ค %s".format(
-                an.price, st.interval, trend, an.demand.size, an.supply.size, f.format(Date()))
-            val sig = an.signal
-            if (sig != null && sig.time > st.lastSignalTime && notifyNew) {
-                st.lastSignalTime = sig.time
-                val risk = st.balance * st.riskPct / 100
-                val lot = ZoneEngine.lotFor(risk, sig.risk, st.contractSize)
-                val text = "%s ทอง @~%.2f | SL %.2f (ห่าง $%.2f) | TP %.2f | lot %.2f".format(
-                    sig.side, sig.entry, sig.sl, sig.risk, sig.tp, lot)
-                st.addLog(text)
-                notifySignal(ctx, sig, lot)
+
+            val status = "ทอง ~%.2f · TF %s · เช็ค %s".format(r.price, tf, f.format(Date()))
+            val pos = r.pos?.let {
+                "%s %s · %.2f lot\nเข้า %.2f · SL %.2f%s · TP1 %.2f%s · TP2 %.2f".format(
+                    if (it.side == 1) "🟢 BUY" else "🔴 SELL", it.module, it.lot, it.entry, it.sl,
+                    if (it.hit1) " (ทุน)" else "", it.tp1, if (it.hit1) " ✓" else "", it.tp2)
+            } ?: "รอสัญญาณ"
+            st.dash = listOf(
+                "สภาพตลาด: ${r.regimeTxt}",
+                "เทรนด์: $tf${arrow(r.t1)}  $h1${arrow(r.t2)}  $h2${arrow(r.t3)}",
+                "Confidence: BUY %.0f / SELL %.0f".format(r.confL, r.confS),
+                "ท่าที่ใช้ตอนนี้: " + (if (r.active.isEmpty()) "—" else r.active.joinToString(" · ")),
+                "ท่าที่พัก (ผลแย่): " + (if (r.paused.isEmpty()) "—" else r.paused.joinToString(" · ")),
+                "สถานะ: ${r.guard}",
+                "",
+                "Position: $pos",
+                "",
+                "เงินจำลอง: $%,.2f · DD สูงสุด %.1f%%".format(r.equity, r.maxDD),
+                "เสี่ยงไม้ถัดไป: $%.2f · วันนี้ %.2fR".format(r.nextRiskUsd, r.dayR),
+                "ไม้ล่าสุด: ${r.lastResult}"
+            ).joinToString("\n")
+            val sb = StringBuilder()
+            sb.append("รวม %d ไม้ · Win %s · R รวม %.2f\n".format(r.trades,
+                if (r.trades > 0) "%.0f%%".format(r.wins * 100.0 / r.trades) else "—", r.totalR))
+            for (m in r.mods) {
+                sb.append("\n%-9s %3d ไม้ · Win %s · %+.2fR%s".format(m.name, m.n,
+                    if (m.n > 0) "%.0f%%".format(m.win * 100.0 / m.n) else "—", m.r, if (m.paused) " ⏸" else ""))
             }
+            st.report = sb.toString()
+
+            // notify only events of the newest closed candle that were not sent yet
+            for (e in r.events.filter { it.time == r.lastTime && it.time > st.lastEventTime }) {
+                st.addLog("[${e.module}] " + e.text)
+                if (notifyNew) notifyEvent(ctx, e)
+            }
+            if (r.events.any { it.time == r.lastTime }) st.lastEventTime = r.lastTime
             st.status = status
             return status
         }
 
-        private fun notifySignal(ctx: Context, s: Signal, lot: Double) {
+        private fun notifyEvent(ctx: Context, e: BrainEvent) {
             val open = PendingIntent.getActivity(ctx, 0,
                 ctx.packageManager.getLaunchIntentForPackage("net.metaquotes.metatrader5")
                     ?: Intent(ctx, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val title = (if (s.side == "BUY") "🟢 BUY" else "🔴 SELL") + " ทองคำ  lot %.2f".format(lot)
-            val body = "เข้า ~%.2f\nSL %.2f (ห่าง $%.2f)\nTP %.2f\nกดเพื่อเปิด MT5".format(s.entry, s.sl, s.risk, s.tp)
+            val side = if (e.side == 1) "BUY" else "SELL"
+            val title = when (e.kind) {
+                "ENTRY" -> (if (e.side == 1) "🟢 " else "🔴 ") + "$side ทองคำ · ${e.module} · lot %.2f".format(e.lot)
+                "TP1" -> "🎯 TP1 แล้ว ($side ${e.module})"
+                else -> (if (e.r > 0) "✅ " else "❌ ") + "ปิดไม้ $side ${e.module}"
+            }
+            val body = when (e.kind) {
+                "ENTRY" -> "เข้า ~%.2f\nSL %.2f (ห่าง $%.2f)\nTP1 %.2f · TP2 %.2f\nกดเพื่อเปิด MT5".format(
+                    e.price, e.sl, kotlin.math.abs(e.price - e.sl), e.tp1, e.tp2)
+                "TP1" -> "ปิดครึ่งไม้ แล้วเลื่อน SL มาที่ราคาเข้า (%.2f)".format(e.sl)
+                else -> e.text
+            }
             val n = Notification.Builder(ctx, CH_SIG)
                 .setSmallIcon(android.R.drawable.stat_notify_more)
                 .setContentTitle(title)
@@ -99,7 +138,7 @@ class SignalService : Service() {
                 .setCategory(Notification.CATEGORY_ALARM)
                 .build()
             ctx.getSystemService(NotificationManager::class.java)
-                .notify((s.time / 1000).toInt(), n)
+                .notify(((e.time / 1000) % 100000).toInt() * 10 + e.kind.length, n)
             try {
                 RingtoneManager.getRingtone(ctx,
                     RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))?.play()
@@ -119,7 +158,7 @@ class SignalService : Service() {
         val n = Notification.Builder(this, CH_RUN)
             .setSmallIcon(android.R.drawable.ic_popup_sync)
             .setContentTitle("Gold AutoTrader กำลังเฝ้าตลาด")
-            .setContentText("เช็คราคาทองทุก 1 นาที")
+            .setContentText("สมอง ULTRA เช็คราคาทองทุก 1 นาที")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -139,13 +178,10 @@ class SignalService : Service() {
 
     private fun loop() {
         val st = Store(this)
-        var first = true
         while (alive && st.running) {
             try {
                 if (goldMarketOpen()) {
-                    // first run only records the current state so an old signal is not re-sent
                     checkOnce(this, notifyNew = true)
-                    if (first) first = false
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"
                 }
