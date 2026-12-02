@@ -125,7 +125,7 @@ class MainActivity : Activity() {
             Thread {
                 try {
                     val px = Market.candles("1m", 5).last().c
-                    AutoTrader.request(this, TradeReq(1, px, px - 5, px + 10, "ทดสอบ", true), dryRun = true)
+                    AutoTrader.request(this, TradeReq(1, px, px - 2, px + 4, "ทดสอบ", true), dryRun = true)
                 } catch (e: Exception) { ui.post { toast("ดึงราคาไม่ได้") } }
             }.start()
         })
