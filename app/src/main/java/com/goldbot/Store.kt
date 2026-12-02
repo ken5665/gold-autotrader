@@ -38,10 +38,11 @@ class Store(ctx: Context) {
         set(v) = p.edit().putString("newsList", v).apply()
 
     var balance: Double get() = d("balance", 1000.0); set(v) = putD("balance", v)
-    var riskPct: Double get() = d("risk", 1.0); set(v) = putD("risk", v)
+    var riskPct: Double get() = d("risk", 1.0).let { if (it <= 0 || it > 5) 1.0 else it }; set(v) = putD("risk", v)
     var tp1R: Double get() = d("tp1R", 1.0); set(v) = putD("tp1R", v)
     var tp2R: Double get() = d("tp2R", 2.0); set(v) = putD("tp2R", v)
-    var contract: Double get() = d("contract", 100.0); set(v) = putD("contract", v)
+    /** Gold: 1 lot = 100 oz. Values outside 1..1000 are treated as a typo and reset to 100. */
+    var contract: Double get() = d("contract", 100.0).let { if (it < 1 || it > 1000) 100.0 else it }; set(v) = putD("contract", v)
     var maxDayR: Double get() = d("maxDayR", 3.0); set(v) = putD("maxDayR", v)
     var cost: Double get() = d("cost", 0.3); set(v) = putD("cost", v)
 

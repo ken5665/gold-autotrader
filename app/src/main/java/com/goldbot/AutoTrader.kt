@@ -195,7 +195,17 @@ object AutoTrader {
         if (slDist <= 0 || tpDist <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
         val (lot, why) = lotFor(ctx, slDist)
         if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
-        if (lot > 1.0) return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ — ยกเลิกเพื่อความปลอดภัย")
+        if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
+        // never ask for more than the free margin allows (MT5 shows margin for the current volume)
+        run {
+            val curVol = num(inSheet("volume_lots_input")?.text) ?: 0.01
+            val m = money(inSheet("margin_value")?.text)
+            val free = money(inSheet("free_margin_value")?.text)
+            if (m != null && free != null && m > 0 && curVol > 0) {
+                val maxLot = floor(free / (m / curVol) * 0.9 / 0.01) * 0.01
+                if (maxLot < 0.01) return abort("⏭️ ข้าม $side: หลักประกันไม่พอ (ว่าง $free USD)")
+            }
+        }
         val riskUsd = slDist * lot * contract
         val rewardUsd = tpDist * lot * contract
 
