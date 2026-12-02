@@ -187,84 +187,60 @@ object AutoTrader {
         Thread.sleep(800)
         val name = inSheet("symbol_name")?.text?.toString() ?: ""
         if (!name.startsWith(sym, true)) return abort("❌ แผ่นออเดอร์เป็น \"$name\" ไม่ใช่ $sym — ยกเลิก")
-        // MT5 only shows Bid/Ask when the sheet is fully open; touching an input field opens it.
-        fun openSheet() {
-            inSheet("volume_lots_input")?.let {
-                it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                setText(it, "0.01")
-            }
-            Thread.sleep(700)
-            if (inSheet("sl_input") == null) { click(inSheet("add_stops_btn")); Thread.sleep(1000) }
-            inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(400) } }
-            if (inSheet("bid_price") == null) expandSheet()
-        }
-        openSheet()
-        var pxOrNull: Double? = null
-        var raw = ""
-        for (k in 0 until 6) {
-            val id = if (r.side == 1) "ask_price" else "bid_price"
-            val node = inSheet(id) ?: find(id)
-            raw = node?.text?.toString() ?: ""
-            pxOrNull = num(raw)
-            if (pxOrNull != null && abs(pxOrNull - r.entry) <= r.entry * 0.03) break
-            if (node == null && k % 2 == 1) openSheet()
-            Thread.sleep(700)
-        }
-        if (pxOrNull == null || abs(pxOrNull - r.entry) > r.entry * 0.03) {
-            val codes = raw.map { "%04X".format(it.code) }.joinToString(" ")
-            return abort("❌ อ่านราคาไม่ได้/ไม่สมเหตุผล: \"$raw\" → $pxOrNull [$codes] — ยกเลิก")
-        }
-        val px = pxOrNull ?: return abort("❌ อ่านราคาจากโบรกไม่ได้ — ยกเลิก")
-        // sanity: broker price must be close to the signal price (gold: within 3%)
-        if (abs(px - r.entry) > r.entry * 0.03)
-            return abort("❌ ราคาที่อ่านได้ (${fmt(px)}) ไม่สมเหตุผลเทียบกับสัญญาณ (${fmt(r.entry)}) — ยกเลิกเพื่อความปลอดภัย")
-
-        var sl = r.sl; var tp = r.tp
-        if (r.paxgPrices) { val off = px - r.entry; sl += off; tp += off }
-        if ((r.side == 1 && !(sl < px && tp > px)) || (r.side == -1 && !(sl > px && tp < px)))
-            return abort("⏭️ ข้าม $side: ราคาตอนนี้ ${fmt(px)} วิ่งเลย SL/TP ไปแล้ว (SL ${fmt(sl)} TP ${fmt(tp)})")
-        if (!r.paxgPrices && abs(px - r.entry) > abs(r.entry - r.sl))
-            return abort("⏭️ ข้าม $side: ราคาวิ่งห่างจุดเข้า ${fmt(r.entry)} มากไปแล้ว (ตอนนี้ ${fmt(px)})")
-        val dist = abs(px - sl)
-        val (lot, why) = lotFor(ctx, dist)
+        // Distance-based order: SL/TP are entered in MT5's "Pip" mode, so no live price has to be read.
+        // MT5's own "loss at SL" figure is used to calibrate the pip size and to verify the final values.
+        val contract = Store(ctx).contract
+        val slDist = abs(r.entry - r.sl)
+        val tpDist = abs(r.tp - r.entry)
+        if (slDist <= 0 || tpDist <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
+        val (lot, why) = lotFor(ctx, slDist)
         if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
         if (lot > 1.0) return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ — ยกเลิกเพื่อความปลอดภัย")
+        val riskUsd = slDist * lot * contract
+        val rewardUsd = tpDist * lot * contract
 
-        setText(inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ"), fmt(lot))
-        Thread.sleep(500)
-        if (inSheet("sl_input") == null) {
-            click(inSheet("add_stops_btn"))
-            Thread.sleep(1200)
-            find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            Thread.sleep(600)
+        val vol = inSheet("volume_lots_input") ?: return abort("❌ หาช่อง Volume ไม่เจอ")
+        setText(vol, fmt(lot)); Thread.sleep(600)
+        if (inSheet("sl_input") == null) { click(inSheet("add_stops_btn")); Thread.sleep(1200) }
+        inSheet("stops_mode_pips")?.let { if (!it.isChecked) { click(it); Thread.sleep(800) } }
+            ?: return abort("❌ หาปุ่มโหมด Pip ไม่เจอ")
+
+        fun settledLoss(prev: String?): String? {
+            var last: String? = null
+            for (k in 0 until 8) {
+                Thread.sleep(500)
+                val t = inSheet("sl_calc_loss")?.text?.toString()
+                if (t != null && t == last && t != prev) return t
+                last = t
+            }
+            return null
         }
-        inSheet("stops_mode_price")?.let { if (!it.isChecked) { click(it); Thread.sleep(500) } }
-        val slIn = inSheet("sl_input") ?: return abort("❌ หาช่อง SL ไม่เจอ — ไม่เปิดไม้ที่ไม่มี SL")
-        val tpIn = inSheet("tp_input") ?: return abort("❌ หาช่อง TP ไม่เจอ")
-        setText(slIn, fmt(sl)); Thread.sleep(500)
-        setText(tpIn, fmt(tp)); Thread.sleep(800)
+        // calibrate: 100 pips → how many USD at this lot?
+        val before = inSheet("sl_calc_loss")?.text?.toString()
+        setText(inSheet("sl_input") ?: return abort("❌ หาช่อง SL ไม่เจอ — ไม่เปิดไม้ที่ไม่มี SL"), "100")
+        val calTxt = settledLoss(before) ?: return abort("❌ MT5 ไม่คำนวณขาดทุนให้ (ช่อง SL) — ยกเลิก")
+        val usdPerPip = (money(calTxt)?.let { abs(it) } ?: 0.0) / 100.0
+        if (usdPerPip <= 0) return abort("❌ อ่านตัวเลขขาดทุนจาก MT5 ไม่ได้ ($calTxt) — ยกเลิก")
+        val slPips = Math.round(riskUsd / usdPerPip).toInt()
+        val tpPips = Math.round(rewardUsd / usdPerPip).toInt()
+        if (slPips < 1 || tpPips < 1) return abort("❌ ระยะ SL/TP เล็กเกินไป — ยกเลิก")
+
+        setText(inSheet("sl_input")!!, slPips.toString()); Thread.sleep(400)
+        val loss = settledLoss(calTxt) ?: inSheet("sl_calc_loss")?.text?.toString() ?: "?"
+        setText(inSheet("tp_input") ?: return abort("❌ หาช่อง TP ไม่เจอ"), tpPips.toString())
+        Thread.sleep(1500)
+        val prof = inSheet("tp_calc_profit")?.text?.toString() ?: "?"
 
         val gotLot = num(inSheet("volume_lots_input")?.text)
         val gotSl = num(inSheet("sl_input")?.text)
         val gotTp = num(inSheet("tp_input")?.text)
-        var loss = "?"
-        for (k in 0 until 5) {
-            Thread.sleep(700)
-            val a = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
-            Thread.sleep(500)
-            val b = inSheet("sl_calc_loss")?.text?.toString() ?: "?"
-            loss = b
-            if (a == b) break
-        }
-        val mtLoss = money(loss)
-        val expLoss = abs(px - sl) * lot * Store(ctx).contract
-        if (mtLoss != null && expLoss > 0 && (abs(abs(mtLoss) - expLoss) > expLoss * 0.35 + 1.0))
-            return abort("❌ MT5 คำนวณขาดทุนที่ SL ได้ $loss แต่บอทคาด ~$%.2f — ไม่ตรงกัน ยกเลิกเพื่อความปลอดภัย".format(expLoss))
-        val prof = inSheet("tp_calc_profit")?.text?.toString() ?: "?"
-        val summary = "$side $sym ${fmt(lot)} lot @~${fmt(px)} · SL ${fmt(sl)} ($loss) · TP ${fmt(tp)} ($prof) [${r.source}]"
-        val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - sl) < 0.02 &&
-            gotTp != null && abs(gotTp - tp) < 0.02
-        if (!ok) return abort("❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp) — ยกเลิก\n$summary")
+        val mtLoss = money(loss)?.let { abs(it) }
+        val summary = "$side $sym ${fmt(lot)} lot · SL ห่าง ${fmt(slDist)} ($loss) · TP ห่าง ${fmt(tpDist)} ($prof) [${r.source}]"
+        val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - slPips) < 0.5 &&
+            gotTp != null && abs(gotTp - tpPips) < 0.5
+        if (!ok) return abort("❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp pip) — ยกเลิก\n$summary")
+        if (mtLoss == null || abs(mtLoss - riskUsd) > riskUsd * 0.15 + 0.5)
+            return abort("❌ MT5 บอกขาดทุนที่ SL = $loss แต่บอทคาด ~$%.2f — ไม่ตรง ยกเลิก\n$summary".format(riskUsd))
 
         find("trade_dialog_scroll")?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         Thread.sleep(600)
