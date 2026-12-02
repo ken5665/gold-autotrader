@@ -275,12 +275,27 @@ object AutoTrader {
             back(); back()
             return "🧪 ทดสอบผ่าน (ไม่ได้กดส่งจริง) ปุ่มที่จะกด: \"${btn.text}\"\n$summary"
         }
+        val tradeTabBefore = find("bottom_bar_trade")?.contentDescription?.toString()
         click(btn)
-        Thread.sleep(3000)
+        Thread.sleep(3500)
         snap(ctx, "6 หลังกดส่งคำสั่ง")
         countTrade(ctx)
+        // read what MT5 answered (error dialogs, "done", etc.)
+        val keys = listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid",
+            "not enough", "no money", "market closed", "off quotes", "requote", "สำเร็จ", "done", "executed")
+        val said = ArrayList<String>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            val t = n.text?.toString() ?: ""
+            if (t.isNotBlank() && keys.any { t.contains(it, true) }) said.add(t.take(80))
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root())
+        val bad = said.any { t -> listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid", "not enough", "no money", "market closed", "off quotes", "requote").any { t.contains(it, true) } }
         back()
-        return "✅ ส่งคำสั่งแล้ว: $summary"
+        return if (bad) "⚠️ กดส่งแล้วแต่ MT5 แจ้งว่า: ${said.joinToString(" / ")}\n$summary — เช็คในแท็บ Trade"
+        else "✅ ส่งคำสั่งแล้ว: $summary" + (if (said.isNotEmpty()) "\nMT5: ${said.joinToString(" / ")}" else "") +
+            (tradeTabBefore?.let { "\n(ยอดแท็บ Trade ก่อนส่ง: $it)" } ?: "")
     }
 
     // ---------------------------------------------------------------- the flow
