@@ -134,13 +134,13 @@ object AutoTrader {
 
     private fun back() { svc()?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(700) }
     /** MT5 writes "3 658.41" with a thin/no-break space as thousands separator, and may use a unicode minus. */
-    private fun clean(s: String) = s.replace(Regex("[\\s\\u00A0\\u2007\\u2009\\u202F,]"), "").replace('\u2212', '-')
+    private fun clean(s: String) = s.replace('\u2212', '-').replace(Regex("[^0-9.\\-]"), "")
     private fun num(s: CharSequence?) = s?.toString()?.let { clean(it) }?.toDoubleOrNull()
     private fun fmt(v: Double) = String.format(Locale.US, "%.2f", v)
 
     // ---------------------------------------------------------------- bottom-sheet order form
     private fun money(t: CharSequence?): Double? =
-        Regex("[-+]?[0-9]+\\.?[0-9]*").find(clean(t?.toString() ?: ""))?.value?.toDoubleOrNull()
+        clean((t?.toString() ?: "").substringBefore("USD").substringBefore("THB")).toDoubleOrNull()
 
     private fun expandSheet() {
         val sc = find("trade_dialog_scroll") ?: return
