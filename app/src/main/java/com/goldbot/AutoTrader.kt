@@ -32,6 +32,33 @@ object AutoTrader {
     private const val PKG = "net.metaquotes.metatrader5"
     private const val ID = "$PKG:id/"
     private val worker = Executors.newSingleThreadExecutor()
+    /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio. */
+    const val MAX_MINLOT_LOSS = 0.30
+    /** SL distance limits in price units (gold: 1.00 = 100 points). */
+    const val MIN_SL = 6.0
+    const val MAX_AUTO_SL = 10.0
+
+    /**
+     * The bot's own SL/TP: at least the signal's SL, at least 600 points, and wide enough for current
+     * volatility (1.5 × ATR of M15, kept between 600 and 1000 points). TP keeps at least 1.5 × SL.
+     */
+    fun planStops(signalSl: Double, signalTp: Double): Triple<Double, Double, String> {
+        val atr = try {
+            val cs = Market.candles("15m", 120)
+            var a = 0.0
+            for (i in 1 until cs.size) {
+                val tr = maxOf(cs[i].h - cs[i].l, abs(cs[i].h - cs[i - 1].c), abs(cs[i].l - cs[i - 1].c))
+                a = if (i <= 14) a + tr / 14 else (a * 13 + tr) / 14
+            }
+            a
+        } catch (_: Exception) { 0.0 }
+        val atrSl = (atr * 1.5).coerceIn(MIN_SL, MAX_AUTO_SL)
+        val sl = maxOf(signalSl, MIN_SL, if (atr > 0) atrSl else MIN_SL)
+        val tp = maxOf(signalTp, sl * 1.5)
+        val why = "SL %d จุด (สัญญาณ %d · ATR M15 %.2f → %d)".format(
+            Math.round(sl * 100), Math.round(signalSl * 100), atr, Math.round(atrSl * 100))
+        return Triple(sl, tp, why)
+    }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("auto_on", false)
@@ -66,8 +93,8 @@ object AutoTrader {
         val lot = floor(st.balance * st.riskPct / 100 / perLot / 0.01) * 0.01
         if (lot >= 0.01) return lot to null
         val minLoss = 0.01 * perLot
-        return if (minLoss <= st.balance * 0.10) 0.01 to null
-        else 0.0 to "lot ขั้นต่ำ 0.01 จะเสีย ~$%.2f ถ้าโดน SL (เกิน 10%% ของพอร์ต $%.2f)".format(minLoss, st.balance)
+        return if (minLoss <= st.balance * MAX_MINLOT_LOSS) 0.01 to null
+        else 0.0 to "lot ขั้นต่ำ 0.01 จะเสีย ~$%.2f ถ้าโดน SL (เกิน %.0f%% ของพอร์ต $%.2f)".format(minLoss, MAX_MINLOT_LOSS * 100, st.balance)
     }
 
     /** Queue an order. dryRun = fill everything but do not press BUY/SELL. */
@@ -190,9 +217,10 @@ object AutoTrader {
         // Distance-based order: SL/TP are entered in MT5's "Pip" mode, so no live price has to be read.
         // MT5's own "loss at SL" figure is used to calibrate the pip size and to verify the final values.
         val contract = Store(ctx).contract
-        val slDist = abs(r.entry - r.sl)
-        val tpDist = abs(r.tp - r.entry)
-        if (slDist <= 0 || tpDist <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
+        val sigSl = abs(r.entry - r.sl)
+        val sigTp = abs(r.tp - r.entry)
+        if (sigSl <= 0 || sigTp <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
+        val (slDist, tpDist, stopWhy) = if (r.source == "ทดสอบ") Triple(sigSl, sigTp, "ทดสอบ") else planStops(sigSl, sigTp)
         val (lot, why) = lotFor(ctx, slDist)
         if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
         if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
@@ -245,7 +273,7 @@ object AutoTrader {
         val gotSl = num(inSheet("sl_input")?.text)
         val gotTp = num(inSheet("tp_input")?.text)
         val mtLoss = money(loss)?.let { abs(it) }
-        val summary = "$side $sym ${fmt(lot)} lot · SL ห่าง ${fmt(slDist)} ($loss) · TP ห่าง ${fmt(tpDist)} ($prof) [${r.source}]"
+        val summary = "$side $sym ${fmt(lot)} lot · SL $slPips จุด ($loss) · TP $tpPips จุด ($prof) [${r.source}]\n$stopWhy"
         val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - slPips) < 0.5 &&
             gotTp != null && abs(gotTp - tpPips) < 0.5
         if (!ok) return abort("❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp pip) — ยกเลิก\n$summary")
