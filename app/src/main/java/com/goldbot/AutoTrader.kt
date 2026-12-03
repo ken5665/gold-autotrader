@@ -204,28 +204,14 @@ object AutoTrader {
             val off = if (r.paxgPrices) p.getFloat("broker_off", 0f).toDouble() else 0.0
             val takeOk = cs.none { !it.ok && it.hard }
             val side = if (r.side == 1) "🟢 BUY" else "🔴 SELL"
-            val msg = "🟡 ออเดอร์ให้คุณตัดสินใจ #$id
-$side ทองคำ · ${r.source}
-" +
+            val msg = "🟡 ออเดอร์ให้คุณตัดสินใจ #$id\n$side ทองคำ · ${r.source}\n" +
                 "เข้า ~${fmt(r.entry + off)} · SL ${fmt(r.sl + off)} · TP ${fmt(r.tp + off)}" +
                 (if (!r.tp1.isNaN()) " (TP1 ${fmt(r.tp1 + off)})" else "") +
-                (if (r.paxgPrices && off == 0.0) "
-(ราคาอ้างอิง PAXG อาจต่างจากโบรกเล็กน้อย)" else "") +
-                "
-
-เหตุผลที่บอทไม่เข้าเอง: $why
-
-📋 เช็คลิสต์ก่อนเข้า
-" + PreTrade.text(cs) +
-                "
-
-ความเห็นบอท: " + PreTrade.verdict(cs) +
-                (if (takeOk) "
-
-👉 ถ้าเห็นด้วย พิมพ์ /take $id ภายใน 15 นาที ให้บอทเข้าแทน (หรือกดเองใน MT5)"
-                 else "
-
-⛔ ไม้นี้บอทกดให้ไม่ได้ (ติดกฎความปลอดภัย) — ถ้าจะเข้า ต้องกดเองใน MT5 และรับความเสี่ยงเอง")
+                (if (r.paxgPrices && off == 0.0) "\n(ราคาอ้างอิง PAXG อาจต่างจากโบรกเล็กน้อย)" else "") +
+                "\n\nเหตุผลที่บอทไม่เข้าเอง: $why\n\n📋 เช็คลิสต์ก่อนเข้า\n" + PreTrade.text(cs) +
+                "\n\nความเห็นบอท: " + PreTrade.verdict(cs) +
+                (if (takeOk) "\n\n👉 ถ้าเห็นด้วย พิมพ์ /take $id ภายใน 15 นาที ให้บอทเข้าแทน (หรือกดเองใน MT5)"
+                 else "\n\n⛔ ไม้นี้บอทกดให้ไม่ได้ (ติดกฎความปลอดภัย) — ถ้าจะเข้า ต้องกดเองใน MT5 และรับความเสี่ยงเอง")
             log(app, "🟡 ส่งออเดอร์ #$id ให้คุณตัดสินใจ: $why")
             TgBot.send(app, msg)
         }
