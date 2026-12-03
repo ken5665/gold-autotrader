@@ -72,11 +72,21 @@ object TgBot {
             if (msg.optJSONObject("chat")?.get("id")?.toString() != chatId(ctx)) continue
             val text = msg.optString("text").trim()
             val cmd = text.substringBefore('@').substringBefore(' ').lowercase()
-            val reply = (if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
+            val reply = (if (cmd == "/target") target(ctx, text.substringAfter(' ', "").trim())
+                else if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
                 else handle(ctx, cmd)) ?: continue
             send(ctx, reply)
         }
         if (next != off) p.edit().putLong("bot_offset", next).apply()
+    }
+
+    private fun target(ctx: Context, arg: String): String {
+        val st = Store(ctx)
+        arg.replace("$", "").replace(",", "").toDoubleOrNull()?.let { st.dailyTarget = it }
+        val t = st.targetUsd()
+        return "🏁 เป้ากำไรต่อวัน: $%.2f%s\n%s\nวันนี้ทำได้ %+.2f".format(t, if (st.dailyTarget <= 0) " (อัตโนมัติ 1%)" else "",
+            DailyBrief.targetAdvice(t, st.balance), AutoTrader.dayPnl(ctx)) +
+            "\nตั้งใหม่: /target 20 · กลับเป็นอัตโนมัติ: /target 0"
     }
 
     private fun handle(ctx: Context, cmd: String): String? {
@@ -95,7 +105,7 @@ object TgBot {
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
             "/plan" -> "🗺️ แผนเทรดตอนนี้\n" + SignalService.planText(ctx)
             "/brief" -> SignalService.morningBrief(ctx, true)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

@@ -39,6 +39,9 @@ class Store(ctx: Context) {
         set(v) = p.edit().putString("newsList", v).apply()
 
     var balance: Double get() = d("balance", 1000.0); set(v) = putD("balance", v)
+    /** daily profit goal in USD, 0 = automatic (1% of the portfolio) */
+    var dailyTarget: Double get() = d("daily_target", 0.0); set(v) = putD("daily_target", v.coerceAtLeast(0.0))
+    fun targetUsd() = if (dailyTarget > 0) dailyTarget else balance * 0.01
     var riskPct: Double get() = d("risk", 1.0).let { if (it <= 0 || it > 5) 1.0 else it }; set(v) = putD("risk", v)
     var tp1R: Double get() = d("tp1R", 1.0); set(v) = putD("tp1R", v)
     var tp2R: Double get() = d("tp2R", 2.0); set(v) = putD("tp2R", v)

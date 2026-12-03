@@ -85,7 +85,7 @@ class SignalService : Service() {
             val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
             if (!force && (!Session.open(now) || p.getInt("brief_day", -1) == day || !TgBot.ready(ctx))) return ""
             val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด"
-            val msg = DailyBrief.build(day, Store(ctx).balance, r.mainTrend, planText(ctx), News.upcoming(ctx))
+            val msg = Store(ctx).let { s -> DailyBrief.build(day, s.balance, r.mainTrend, planText(ctx), News.upcoming(ctx), s.targetUsd()) }
             p.edit().putInt("brief_day", day).apply()
             if (force) return msg
             TgBot.send(ctx, msg)

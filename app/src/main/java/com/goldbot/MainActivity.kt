@@ -74,10 +74,21 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         }
         money.addView(bal)
-        money.addView(text("ที่เหลือแอปคิดให้เอง: เสี่ยงไม้ละ 1% · หยุดเมื่อขาดทุน 3R ต่อวัน · ค่า spread ทองมาตรฐาน", 12f, MUT))
+        money.addView(text("🏁 เป้ากำไรต่อวัน (USD) — เว้นว่าง = อัตโนมัติ 1% ของพอร์ต", 14f, ACC, bold = true))
+        val goal = EditText(this).apply {
+            if (st.dailyTarget > 0) setText(st.dailyTarget.toString())
+            hint = "เช่น 10"; setTextColor(TXT); setHintTextColor(MUT); textSize = 18f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        money.addView(goal)
+        val goalTv = text(DailyBrief.targetAdvice(st.targetUsd(), st.balance), 12f, MUT)
+        money.addView(goalTv)
+        money.addView(text("ที่เหลือแอปคิดให้เอง: เสี่ยงไม้ละ 1% · หยุดเมื่อขาดทุน 2% ต่อวัน หรือเมื่อถึงเป้ากำไร · ไม่เพิ่มล็อตเพื่อไล่เป้า", 12f, MUT))
         money.addView(button("บันทึก") {
             st.balance = bal.text.toString().toDoubleOrNull() ?: st.balance
-            toast("บันทึกเงินในพอร์ตแล้ว")
+            st.dailyTarget = goal.text.toString().toDoubleOrNull() ?: 0.0
+            goalTv.text = DailyBrief.targetAdvice(st.targetUsd(), st.balance)
+            toast("บันทึกเงินในพอร์ตและเป้าแล้ว")
             checkNow()
         })
         root.addView(money)

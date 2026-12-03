@@ -181,7 +181,17 @@ object AutoTrader {
         val room = SignalService.lastLiq?.room(r.side) ?: Double.NaN
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
-            lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side), gate(ctx))
+            lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side), gate(ctx),
+            dayPnl(ctx), st.targetUsd())
+    }
+
+    /** Today's realized P/L: equity now (last read from MT5) minus equity at the first read of the day. */
+    fun dayPnl(ctx: Context): Double {
+        val p = prefs(ctx)
+        val cal = Calendar.getInstance()
+        val day = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+        if (p.getInt("eq_day", -1) != day) return 0.0
+        return Store(ctx).balance - p.getFloat("eq_day_start", 0f).toDouble()
     }
 
     /**

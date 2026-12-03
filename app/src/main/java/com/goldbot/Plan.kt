@@ -100,7 +100,8 @@ object PreTrade {
         t: Long, side: Int, slDist: Double, tpDist: Double,
         newsBlock: Boolean, mainDir: Int, mainExh: Boolean, sizeMult: Double,
         room: Double, balance: Double, lotErr: String?, breaker: String?,
-        tradesToday: Int, opposite: Boolean, gate: String?
+        tradesToday: Int, opposite: Boolean, gate: String?,
+        dayPnl: Double = 0.0, target: Double = 0.0
     ): List<Check> {
         val withTrend = mainDir == 0 || mainDir == side
         return listOf(
@@ -111,6 +112,8 @@ object PreTrade {
             Check("💧 มีที่ว่างก่อนชนแนวสภาพคล่อง", room.isNaN() || room >= slDist, false,
                 if (room.isNaN()) "ไม่มีแนวขวางใกล้ ๆ" else "ห่างแนวถัดไป %.0f จุด (SL %.0f จุด)".format(room * 100, slDist * 100)),
             Check("🎯 กำไร:ขาดทุน ≥ 1.5", slDist > 0 && tpDist >= slDist * 1.5, false, "RR 1:%.1f".format(if (slDist > 0) tpDist / slDist else 0.0)),
+            Check("🏁 ยังไม่ถึงเป้ากำไรวันนี้", target <= 0 || dayPnl < target, false,
+                "วันนี้ %+.2f / เป้า $%.2f".format(dayPnl, target)),
             Check("💰 พอร์ตรับความเสี่ยงไหว", balance > 0 && lotErr == null, true, lotErr ?: "พอร์ต $%.2f".format(balance)),
             Check("🛡️ ไม่ติดเบรกขาดทุน", breaker == null, true, breaker ?: "วัน/สัปดาห์ยังไม่ถึงลิมิต"),
             Check("🔢 ไม่เกิน 3 ไม้/วัน", tradesToday < 3, true, "วันนี้เข้าไปแล้ว $tradesToday ไม้"),
@@ -124,6 +127,7 @@ object PreTrade {
         return when {
             bad.isEmpty() -> "✅ ผ่านครบ — เข้าได้"
             bad.any { it.hard && !it.name.startsWith("🔒") } -> "❌ ไม่ควรเข้า (ผิดกฎความปลอดภัยของพอร์ต)"
+            bad.size == 1 && bad[0].name.startsWith("🏁") -> "🏁 ถึงเป้าวันนี้แล้ว — แนะนำพัก เก็บกำไรไว้"
             bad.any { it.name.startsWith("📰") || it.name.startsWith("📈") } -> "⚠️ ไม่แนะนำ — เสี่ยงสูง"
             bad.size == 1 && bad.all { it.name.startsWith("🔒") } -> "👍 ไม้นี้ดี แต่บอทยังไม่ได้รับสิทธิ์เงินจริง — เข้าเองได้ถ้าเห็นด้วย"
             else -> "🤔 พอเข้าได้ถ้ามั่นใจ (ลดขนาดลง)"
@@ -241,9 +245,20 @@ object DailyBrief {
         "โทรหาครอบครัวสักสาย", "ไม่เปิดกราฟระหว่างกินข้าว", "ออกกำลังกายเบา ๆ 20 นาที"
     )
 
+    /** How realistic a daily goal is for this portfolio. */
+    fun targetAdvice(target: Double, balance: Double): String {
+        if (balance <= 0) return ""
+        val pct = target / balance * 100
+        return when {
+            pct <= 1.0 -> "เป้า %.1f%% ต่อวัน — สมเหตุสมผล ✅".format(pct)
+            pct <= 3.0 -> "เป้า %.1f%% ต่อวัน — ค่อนข้างสูง ต้องชนะเกือบทุกวัน ⚠️".format(pct)
+            else -> "เป้า %.1f%% ต่อวัน — สูงเกินไป ❗ เทรดเดอร์มืออาชีพได้เฉลี่ย 0.5–1%%/วันก็ถือว่าดีมาก บอทจะไม่เพิ่มล็อตเพื่อไล่เป้า".format(pct)
+        }
+    }
+
     fun luckyNumber(day: Int): Int = (Math.floorMod(day.toLong() * 2654435761L, 100L)).toInt()
 
-    fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String): String {
+    fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String, goal: Double = 0.0): String {
         val rnd = java.util.Random(day.toLong() * 31 + 7)
         val q = quotes[rnd.nextInt(quotes.size)]
         val f1 = fortunes[rnd.nextInt(fortunes.size)]
@@ -252,7 +267,7 @@ object DailyBrief {
         val num = luckyNumber(day)
         val root = if (num == 0) 0 else ((num - 1) % 9) + 1
         val g = lifeGoals[rnd.nextInt(lifeGoals.size)]
-        val target = balance * 0.01
+        val target = if (goal > 0) goal else balance * 0.01
         val maxLoss = balance * 0.02
         val d = day % 100; val m = (day / 100) % 100; val y = day / 10000
         return buildString {
@@ -262,7 +277,8 @@ object DailyBrief {
             append("🎲 เลขประจำวัน: ${"%02d".format(num)}\n")
             append("ความหมาย: ${numMeaning[num / 10]} + ${numMeaning[num % 10]}\nพลังรวม ($root): ${numMeaning[root]}\n\n")
             append("🎯 เป้าหมายวันนี้\n")
-            append("• เทรด: เป้ากำไร +$%.2f (1%%) · หยุดถ้าขาดทุนถึง −$%.2f (2%%) · ไม่เกิน 3 ไม้\n".format(target, maxLoss))
+            append("• เทรด: เป้ากำไร +$%.2f · หยุดถ้าขาดทุนถึง −$%.2f (2%%) · ไม่เกิน 3 ไม้\n".format(target, maxLoss))
+            append("  ${targetAdvice(target, balance)} · ถึงเป้าแล้วบอทหยุดเทรดวันนั้น\n")
             append("• วินัย: เข้าเฉพาะไม้ที่ผ่านเช็คลิสต์ครบ ถึงเป้าแล้วพัก\n")
             append("• ชีวิต: $g\n\n")
             append("🔍 เช็คก่อนเทรด\n• พอร์ต: $%.2f\n• เทรนด์หลัก: ${main.th}\n• ข่าวแรง USD: $news\n• เวลาเทรด: 08:00–00:00\n\n".format(balance))
