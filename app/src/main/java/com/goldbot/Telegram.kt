@@ -113,11 +113,13 @@ object TgEngine {
         val (h1, h2) = Market.higher(tf)
         val r = Brain(st.cfg()).run(Market.candles(tf, 1000), Market.candles(h1, 500), Market.candles(h2, 500))
         val conf = if (m.side == 1) r.confL else r.confS
+        val qs = r.quant?.score ?: 0.0
         when {
             r.newsBlock -> false to "ช่วงข่าว/ตลาดช็อก"
+            qs * m.side < -0.1 -> false to "Quant สวนทาง (%+.2f)".format(qs)
             r.regDir == -m.side -> false to "สวนเทรนด์แรง (${r.regimeTxt})"
             conf < 55 -> false to "Confidence %.0f ต่ำกว่า 55".format(conf)
-            else -> true to "Confidence %.0f · %s".format(conf, r.regimeTxt)
+            else -> true to "Confidence %.0f · Quant %+.2f · %s".format(conf, qs, r.regimeTxt)
         }
     } catch (e: Exception) {
         false to "เช็คตลาดไม่ได้ (${e.javaClass.simpleName})"

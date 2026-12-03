@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var dashTv: TextView
     private lateinit var reportTv: TextView
     private lateinit var tgTv: TextView
+    private lateinit var chart: ChartView
     private lateinit var botTv: TextView
     private lateinit var autoTv: TextView
     private lateinit var autoSw: Switch
@@ -133,6 +134,13 @@ class MainActivity : Activity() {
         autoTv = text("", 12f, TXT)
         at.addView(autoTv)
         root.addView(at)
+
+        // ---- chart: candles, EMA, supply/demand zones, swing structure
+        val ch = card()
+        ch.addView(text("📈 กราฟทอง + โซน Demand/Supply + จุดเทรนด์", 15f, ACC, bold = true))
+        chart = ChartView(this)
+        ch.addView(chart)
+        root.addView(ch)
 
         // ---- status / brain card
         val stCard = card()
@@ -285,6 +293,7 @@ class MainActivity : Activity() {
         runBtn.text = if (st.running) "หยุดบอท" else "เริ่มบอท"
         runBtn.setTextColor(if (st.running) DN else UP)
         dashTv.text = st.dash
+        SignalService.lastBrain?.let { if (chart.data !== it) chart.data = it }
         reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
         botTv.text = if (TgBot.ready(this)) "✅ เชื่อมกับกลุ่ม \"${TgBot.chatTitle(this)}\" แล้ว" else "❌ ยังไม่ได้เชื่อมกลุ่ม"
         autoTv.text = (if (ScreenService.instance != null) "✅ Accessibility เปิดแล้ว\n" else "❌ ยังไม่เปิด Accessibility (ดูการ์ดด้านล่าง)\n") +

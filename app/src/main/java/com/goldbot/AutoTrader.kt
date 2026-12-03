@@ -15,6 +15,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.min
 
 /** One order to place in MT5. Prices are either broker prices (Telegram) or PAXG prices (ULTRA). */
 data class TradeReq(
@@ -90,7 +91,8 @@ object AutoTrader {
         val st = Store(ctx)
         val perLot = dist * st.contract
         if (perLot <= 0) return 0.0 to "SL ผิดปกติ"
-        val lot = floor(st.balance * st.riskPct / 100 / perLot / 0.01) * 0.01
+        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1)
+        val lot = floor(st.balance * risk / 100 / perLot / 0.01) * 0.01
         if (lot >= 0.01) return lot to null
         val minLoss = 0.01 * perLot
         return if (minLoss <= st.balance * MAX_MINLOT_LOSS) 0.01 to null

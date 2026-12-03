@@ -44,6 +44,8 @@ class Store(ctx: Context) {
     /** Gold: 1 lot = 100 oz. Values outside 1..1000 are treated as a typo and reset to 100. */
     var contract: Double get() = d("contract", 100.0).let { if (it < 1 || it > 1000) 100.0 else it }; set(v) = putD("contract", v)
     var maxDayR: Double get() = d("maxDayR", 3.0); set(v) = putD("maxDayR", v)
+    /** Risk % chosen by the brain (half-Kelly, drawdown throttle). */
+    var riskDyn: Double get() = d("risk_dyn", riskPct); set(v) = putD("risk_dyn", v)
     var cost: Double get() = d("cost", 0.3); set(v) = putD("cost", v)
 
     var lastEventTime: Long

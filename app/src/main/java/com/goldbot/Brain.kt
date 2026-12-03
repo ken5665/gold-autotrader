@@ -33,7 +33,8 @@ data class BrainCfg(
     val closeB4: Boolean = true, val shockAtr: Double = 2.5, val shockPause: Int = 3,
     val balance: Double = 1000.0, val riskPct: Double = 1.0, val compound: Boolean = true,
     val contract: Double = 100.0, val maxDayR: Double = 3.0, val maxConsec: Int = 3, val coolBars: Int = 12,
-    val costIncluded: Boolean = true
+    val costIncluded: Boolean = true,
+    val quantOn: Boolean = true, val quantVeto: Double = 0.1
 )
 
 data class BrainEvent(val time: Long, val kind: String, val side: Int, val module: String,
@@ -52,7 +53,10 @@ data class BrainResult(
     val pos: OpenPos?, val equity: Double, val maxDD: Double, val dayR: Double,
     val trades: Int, val wins: Int, val totalR: Double, val mods: List<ModStat>,
     val events: List<BrainEvent>, val lastResult: String, val nextRiskUsd: Double,
-    val regDir: Int = 0, val newsBlock: Boolean = false
+    val regDir: Int = 0, val newsBlock: Boolean = false,
+    val quant: QuantResult? = null, val map: MarketMap? = null,
+    val chart: List<Candle> = emptyList(), val ema20: DoubleArray = DoubleArray(0), val ema50: DoubleArray = DoubleArray(0),
+    val chartOffset: Int = 0, val riskDyn: Double = 1.0, val riskWhy: String = "", val vetoed: Int = 0
 )
 
 object Ind {
@@ -239,6 +243,9 @@ class Brain(private val c: BrainCfg) {
         val bbL = DoubleArray(n) { bbM[it] - c.bbMult * sd[it] }
         val bbw = DoubleArray(n) { (bbU[it] - bbL[it]) / bbM[it] }
         val rank = Ind.percentrank(bbw, c.sqzLook)
+        val quant = Quant.run(cs, atr)
+        var vetoed = 0
+        var sumWinR = 0.0; var nWin = 0; var sumLossR = 0.0; var nLoss = 0; var lastConsec = 0
         val H1 = Htf(htf1, c.trFast, c.trSlow)
         val H2 = Htf(htf2, c.trFast, c.trSlow)
         val L = c.pivLen
@@ -429,6 +436,8 @@ class Brain(private val c: BrainCfg) {
                     rs.add(net); if (rs.size > c.adaptN) rs.removeAt(0)
                     dayR += net
                     consec = if (net < 0) consec + 1 else 0
+                    lastConsec = consec
+                    if (net > 0) { sumWinR += net; nWin++ } else { sumLossR += -net; nLoss++ }
                     if (consec >= c.maxConsec) { coolUntil = i + c.coolBars; consec = 0 }
                     equity += net * tUsd
                     peak = max(peak, equity)
@@ -494,6 +503,7 @@ class Brain(private val c: BrainCfg) {
                     cDir = d; cMod = 1; cSL = sl; cTP1 = bbM[i]; cTP2 = if (d == 1) bbU[i] else bbL[i]
                 }
             }
+            if (cMod != -1 && c.quantOn && quant.series[i] * cDir < -c.quantVeto) { cMod = -1; vetoed++ }
             if (cMod != -1) {
                 val risk = abs(cl[i] - cSL)
                 tDir = cDir; tMod = cMod; tEntry = cl[i]; tSL = cSL; tRisk = risk
@@ -526,9 +536,31 @@ class Brain(private val c: BrainCfg) {
             else -> "✅ พร้อมเทรด"
         }
         val pos = if (tDir != 0) OpenPos(tDir, names[tMod], tEntry, tSL, tTP1, tTP2, tLot, tHit1, tTime) else null
+        // money management: half-Kelly from the measured win rate and payoff, capped by the user's risk,
+        // then cut in half during a drawdown > 5% or after 2 losses in a row
+        val nT = nWin + nLoss
+        var riskDyn = c.riskPct
+        val why = StringBuilder()
+        if (nT >= 20 && nWin > 0 && nLoss > 0) {
+            val wr = nWin.toDouble() / nT
+            val payoff = (sumWinR / nWin) / (sumLossR / nLoss)
+            val kelly = wr - (1 - wr) / payoff
+            val half = max(0.0, kelly / 2) * 100
+            riskDyn = min(c.riskPct, max(0.25, half))
+            why.append("Kelly %.1f%% (ชนะ %.0f%%, ได้/เสีย %.2f) → ครึ่ง Kelly %.2f%%".format(kelly * 100, wr * 100, payoff, half))
+            if (kelly <= 0) { riskDyn = 0.25; why.append(" · ระบบยังไม่มีเปรียบ ใช้ขั้นต่ำ") }
+        } else why.append("ข้อมูลยังน้อย (${nT} ไม้) ใช้ ${c.riskPct}%")
+        val dd = if (peak > 0) (peak - equity) / peak * 100 else 0.0
+        if (dd > 5) { riskDyn /= 2; why.append(" · DD %.1f%% ลดครึ่ง".format(dd)) }
+        if (lastConsec >= 2) { riskDyn /= 2; why.append(" · แพ้ติด $lastConsec ลดครึ่ง") }
+        val from = max(0, n - 120)
+        val e20 = Ind.ema(cl, 20)
+        val e50 = Ind.ema(cl, 50)
         return BrainResult(cl.last(), cs.last().t, regKind, regTxt, t1, t2, t3, confL, confS,
             active, mods.filter { it.paused }.map { it.name }, guard, pos, equity, maxDD, dayR,
             sN, sWin, sR, mods, events, lastResult,
-            (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock)
+            (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock,
+            quant, Zones.map(cs, atr), cs.subList(from, n), e20.copyOfRange(from, n), e50.copyOfRange(from, n),
+            from, riskDyn, why.toString(), vetoed)
     }
 }

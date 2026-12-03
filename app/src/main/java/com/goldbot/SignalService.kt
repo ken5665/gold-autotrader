@@ -25,6 +25,7 @@ class SignalService : Service() {
         const val CH_RUN = "running"
         const val CH_SIG = "signals"
         const val NOTI_RUN = 1
+        @Volatile var lastBrain: BrainResult? = null
 
         fun start(ctx: Context) {
             Store(ctx).running = true
@@ -58,6 +59,15 @@ class SignalService : Service() {
             }
         }
 
+        fun quantText(r: BrainResult): String {
+            val q = r.quant ?: return "Quant: —"
+            val top = q.features.filter { it.third != 0.0 }.sortedByDescending { kotlin.math.abs(it.third * it.second) }.take(3)
+                .joinToString(", ") { "${it.first} ${if (it.second * it.third >= 0) "▲" else "▼"}" }
+            return "Quant (ระดมสมอง 10 ตัวชี้วัด): %+.2f · หลังสัญญาณแบบนี้ราคาขึ้น %.0f%% ของ %d ครั้ง".format(q.score, q.probUp * 100, q.similar) +
+                (if (top.isNotEmpty()) "\nปัจจัยที่ได้น้ำหนัก: $top" else "\nยังไม่มีตัวชี้วัดไหนมีเปรียบทางสถิติ → ไม่เชื่อสัญญาณมาก") +
+                (if (r.vetoed > 0) "\nQuant ยับยั้งไม้สวนทาง ${r.vetoed} ครั้งในผลย้อนหลัง" else "")
+        }
+
         private fun arrow(v: Int) = when (v) { 1 -> "▲"; -1 -> "▼"; else -> "■" }
 
         /** One check: fetch candles, run the brain, notify new events. Returns status text. */
@@ -70,6 +80,8 @@ class SignalService : Service() {
             val c1 = Market.candles(h1, 500)
             val c2 = Market.candles(h2, 500)
             val r = Brain(st.cfg()).run(cs, c1, c2)
+            lastBrain = r
+            st.riskDyn = r.riskDyn
             val f = SimpleDateFormat("HH:mm", Locale.getDefault())
 
             val status = "ทอง ~%.2f · TF %s · เช็ค %s".format(r.price, tf, f.format(Date()))
@@ -85,6 +97,10 @@ class SignalService : Service() {
                 "ท่าที่ใช้ตอนนี้: " + (if (r.active.isEmpty()) "—" else r.active.joinToString(" · ")),
                 "ท่าที่พัก (ผลแย่): " + (if (r.paused.isEmpty()) "—" else r.paused.joinToString(" · ")),
                 "สถานะ: ${r.guard}",
+                "",
+                quantText(r),
+                "โซน: " + (r.map?.zones?.joinToString(" · ") { (if (it.demand) "D " else "S ") + "%.1f–%.1f".format(it.bot, it.top) } ?: "—"),
+                "บริหารเงิน: เสี่ยง %.2f%% ต่อไม้ · ".format(r.riskDyn) + r.riskWhy,
                 "",
                 "Position: $pos",
                 "",
