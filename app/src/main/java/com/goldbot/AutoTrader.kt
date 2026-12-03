@@ -62,13 +62,13 @@ object AutoTrader {
     }
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
-    fun enabled(ctx: Context) = prefs(ctx).getBoolean("auto_on", false)
-    fun setEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("auto_on", v).apply()
+    fun enabled(ctx: Context) = prefs(ctx).getBoolean("auto_on_v2", false)
+    fun setEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("auto_on_v2", v).apply()
     fun symbol(ctx: Context) = prefs(ctx).getString("mt5_symbol", "XAUUSD")!!
     fun setSymbol(ctx: Context, v: String) = prefs(ctx).edit().putString("mt5_symbol", v.trim()).apply()
     /** Which signals are traded automatically: TG, ULTRA or BOTH */
-    fun source(ctx: Context) = prefs(ctx).getString("auto_src", "TG")!!
-    fun setSource(ctx: Context, v: String) = prefs(ctx).edit().putString("auto_src", v).apply()
+    fun source(ctx: Context) = prefs(ctx).getString("auto_src_v2", "TG")!!
+    fun setSource(ctx: Context, v: String) = prefs(ctx).edit().putString("auto_src_v2", v).apply()
     fun lastLog(ctx: Context) = prefs(ctx).getString("auto_log", "")!!
 
     private fun log(ctx: Context, s: String) {
@@ -85,6 +85,16 @@ object AutoTrader {
     }
 
     private fun countTrade(ctx: Context) = prefs(ctx).edit().putInt("auto_cnt", tradesToday(ctx) + 1).apply()
+
+    /** Remember the side of the last order so the bot never hedges against itself. */
+    private fun rememberSide(ctx: Context, side: Int) =
+        prefs(ctx).edit().putInt("last_side", side).putLong("last_side_t", System.currentTimeMillis()).apply()
+    private fun recentOpposite(ctx: Context, side: Int): Boolean {
+        val p = prefs(ctx)
+        val last = p.getInt("last_side", 0)
+        val t = p.getLong("last_side_t", 0)
+        return last == -side && System.currentTimeMillis() - t < 6 * 3600_000L
+    }
 
     /** Lot from the portfolio: 1% risk; if that is below 0.01, use 0.01 only when the loss stays ≤ 10%. */
     fun lotFor(ctx: Context, dist: Double): Pair<Double, String?> {
@@ -296,6 +306,7 @@ object AutoTrader {
         }
         val tradeTabBefore = find("bottom_bar_trade")?.contentDescription?.toString()
         click(btn)
+        rememberSide(ctx, r.side)
         Thread.sleep(3500)
         snap(ctx, "6 หลังกดส่งคำสั่ง")
         countTrade(ctx)
@@ -320,7 +331,8 @@ object AutoTrader {
     // ---------------------------------------------------------------- the flow
     private fun execute(ctx: Context, r: TradeReq, dry: Boolean): String {
         if (svc() == null) return "❌ ยังไม่ได้เปิดสิทธิ์ Accessibility ให้ Gold AutoTrader"
-        if (!dry && tradesToday(ctx) >= 6) return "⏸️ ครบ 6 ไม้ต่อวันแล้ว ไม่เปิดเพิ่ม"
+        if (!dry && tradesToday(ctx) >= 3) return "⏸️ ครบ 3 ไม้ต่อวันแล้ว ไม่เปิดเพิ่ม"
+        if (!dry && recentOpposite(ctx, r.side)) return "⏭️ ข้าม: ไม้ล่าสุดเป็นฝั่งตรงข้าม (ภายใน 6 ชม.) — บอทไม่เปิดไม้สวนกันเอง"
         val sym = symbol(ctx)
         val side = if (r.side == 1) "BUY" else "SELL"
 
