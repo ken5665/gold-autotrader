@@ -111,7 +111,7 @@ object TgEngine {
         val st = Store(ctx)
         val tf = TgParser.tfToInterval(m.tf)
         val (h1, h2) = Market.higher(tf)
-        val r = Brain(st.cfg()).run(Market.candles(tf, 1000), Market.candles(h1, 500), Market.candles(h2, 500))
+        val r = Brain(st.cfg()).run(Market.candles(tf, 1000), Market.candles(h1, 500), Market.candles(h2, 500), Market.eur(tf, 1000))
         val conf = if (m.side == 1) r.confL else r.confS
         val qs = r.quant?.score ?: 0.0
         when {
@@ -147,7 +147,9 @@ object TgEngine {
             a.put(o)
             save(ctx, a)
             val follow = st.tgMode == "ALL" || (st.tgMode == "AGREE" && agree)
-            if (follow) AutoTrader.request(ctx, TradeReq(m.side, m.entry, m.sl, tp2, "TG ${m.tf}", false))
+            if (follow) AutoTrader.request(ctx, TradeReq(m.side, m.entry, m.sl, tp2, "TG ${m.tf}", false, tp1 = tp1))
+            o.put("follow", follow)
+            save(ctx, a)
             val side = if (m.side == 1) "BUY" else "SELL"
             st.addLog("[TG ${m.tf}] $side @${m.entry} SL ${m.sl} · ULTRA ${if (agree) "เห็นด้วย" else "ไม่เห็นด้วย"} ($reason)")
             notify(ctx,
@@ -192,6 +194,7 @@ object TgEngine {
         }
         save(ctx, a)
         val follow = st.tgMode == "ALL" || (st.tgMode == "AGREE" && o.getBoolean("agree"))
+        if (o.getString("status") == "CLOSED" && o.optBoolean("follow", follow)) Forward.add(ctx, "TG", o.getDouble("r"))
         st.addLog("[TG ${m.tf}] $msg")
         if (follow) notify(ctx, msg, "ไม้ ${if (o.getInt("side") == 1) "BUY" else "SELL"} @$entry", true)
     }

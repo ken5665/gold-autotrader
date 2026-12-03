@@ -12,11 +12,12 @@ object Market {
     private val hosts = listOf("https://data-api.binance.vision", "https://api.binance.com")
 
     /** Closed candles only (the still-forming candle is dropped). */
-    fun candles(interval: String, limit: Int = 1000): List<Candle> {
+    fun candles(interval: String, limit: Int = 1000, symbol: String = "PAXGUSDT", endTime: Long? = null): List<Candle> {
         var last: Exception? = null
         for (h in hosts) {
             try {
-                val con = URL("$h/api/v3/klines?symbol=PAXGUSDT&interval=$interval&limit=$limit")
+                val end = if (endTime != null) "&endTime=$endTime" else ""
+                val con = URL("$h/api/v3/klines?symbol=$symbol&interval=$interval&limit=$limit$end")
                     .openConnection() as HttpURLConnection
                 con.connectTimeout = 10000
                 con.readTimeout = 20000
@@ -38,6 +39,23 @@ object Market {
         }
         throw last ?: Exception("no data")
     }
+
+    /** Long history by paging backwards 1000 bars at a time. */
+    fun history(interval: String, bars: Int, symbol: String = "PAXGUSDT"): List<Candle> {
+        val out = ArrayList<Candle>()
+        var end: Long? = null
+        while (out.size < bars) {
+            val chunk = candles(interval, minOf(1000, bars - out.size), symbol, end)
+            if (chunk.isEmpty()) break
+            out.addAll(0, chunk)
+            end = chunk.first().t - 1
+            if (chunk.size < 2) break
+        }
+        return out
+    }
+
+    /** Dollar proxy for the brain (EURUSD up ≈ dollar down). Null if unavailable. */
+    fun eur(interval: String, limit: Int = 1000): List<Candle>? = try { candles(interval, limit, "EURUSDT") } catch (_: Exception) { null }
 
     /** Higher timeframes used for the multi-TF trend filter. */
     fun higher(tf: String): Pair<String, String> = when (tf) {

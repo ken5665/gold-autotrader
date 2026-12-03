@@ -79,7 +79,8 @@ class SignalService : Service() {
             if (cs.size < 300) return "ข้อมูลราคาไม่พอ"
             val c1 = Market.candles(h1, 500)
             val c2 = Market.candles(h2, 500)
-            val r = Brain(st.cfg()).run(cs, c1, c2)
+            News.refresh(ctx)
+            val r = Brain(st.cfg()).run(cs, c1, c2, Market.eur(tf, 1000))
             lastBrain = r
             st.riskDyn = r.riskDyn
             val f = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -101,6 +102,10 @@ class SignalService : Service() {
                 quantText(r),
                 "โซน: " + (r.map?.zones?.joinToString(" · ") { (if (it.demand) "D " else "S ") + "%.1f–%.1f".format(it.bot, it.top) } ?: "—"),
                 "บริหารเงิน: เสี่ยง %.2f%% ต่อไม้ · ".format(r.riskDyn) + r.riskWhy,
+                "ข่าวแรง USD ถัดไป: " + News.upcoming(ctx),
+                Forward.summary(ctx, AutoTrader.source(ctx)),
+                "ML: ทายถูก %.0f%% นอกตัวอย่าง (%d ครั้ง) · ตอนนี้โอกาสขึ้น %.0f%%".format(
+                    (r.quant?.mlAccuracy ?: 0.0) * 100, r.quant?.mlTested ?: 0, (r.quant?.mlProb ?: 0.5) * 100),
                 "",
                 "Position: $pos",
                 "",
@@ -122,7 +127,8 @@ class SignalService : Service() {
                 st.addLog("[${e.module}] " + e.text)
                 if (notifyNew) notifyEvent(ctx, e)
                 if (notifyNew && e.kind == "ENTRY")
-                    AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true))
+                    AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true, tp1 = e.tp1))
+                if (e.kind == "EXIT") Forward.add(ctx, "ULTRA", e.r)
             }
             if (r.events.any { it.time == r.lastTime }) st.lastEventTime = r.lastTime
             st.status = status
@@ -212,6 +218,7 @@ class SignalService : Service() {
             try {
                 if (goldMarketOpen()) {
                     checkOnce(this, notifyNew = true)
+                    try { TgBot.poll(this) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"
                 }

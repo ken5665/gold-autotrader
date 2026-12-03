@@ -56,7 +56,8 @@ data class BrainResult(
     val regDir: Int = 0, val newsBlock: Boolean = false,
     val quant: QuantResult? = null, val map: MarketMap? = null,
     val chart: List<Candle> = emptyList(), val ema20: DoubleArray = DoubleArray(0), val ema50: DoubleArray = DoubleArray(0),
-    val chartOffset: Int = 0, val riskDyn: Double = 1.0, val riskWhy: String = "", val vetoed: Int = 0
+    val chartOffset: Int = 0, val riskDyn: Double = 1.0, val riskWhy: String = "", val vetoed: Int = 0,
+    val grossWinR: Double = 0.0, val grossLossR: Double = 0.0, val halted: Boolean = false
 )
 
 object Ind {
@@ -195,7 +196,30 @@ object Ind {
 
 class Brain(private val c: BrainCfg) {
 
-    private val names = listOf("TREND", "RANGE", "BREAKOUT", "POI", "NEWS")
+    private val names = listOf("TREND", "RANGE", "BREAKOUT", "POI", "NEWS", "ZONE")
+
+    /** H1 market structure known at time t (a swing is confirmed 5 H1 bars after it forms). */
+    private class HtfStruct(cs: List<Candle>) {
+        private val conf = ArrayList<Pair<Long, Swing>>()
+        init {
+            if (cs.size > 12) {
+                val (sw, _) = Zones.swings(cs)
+                for (s in sw) { val k = s.idx + 5; if (k < cs.size) conf.add(cs[k].ct to s) }
+                conf.sortBy { it.first }
+            }
+        }
+        private var j = 0
+        private var lastH = ""
+        private var lastL = ""
+        fun at(t: Long): Int {
+            while (j < conf.size && conf[j].first <= t) {
+                val s = conf[j].second
+                if (s.high) lastH = s.label else lastL = s.label
+                j++
+            }
+            return if (lastH == "HH" && lastL == "HL") 1 else if (lastH == "LH" && lastL == "LL") -1 else 0
+        }
+    }
 
     private class Zone(val top: Double, val bot: Double, var used: Boolean = false)
 
@@ -221,7 +245,7 @@ class Brain(private val c: BrainCfg) {
         return false
     }
 
-    fun run(cs: List<Candle>, htf1: List<Candle>, htf2: List<Candle>): BrainResult {
+    fun run(cs: List<Candle>, htf1: List<Candle>, htf2: List<Candle>, eur: List<Candle>? = null): BrainResult {
         val n = cs.size
         val o = DoubleArray(n) { cs[it].o }
         val h = DoubleArray(n) { cs[it].h }
@@ -243,7 +267,8 @@ class Brain(private val c: BrainCfg) {
         val bbL = DoubleArray(n) { bbM[it] - c.bbMult * sd[it] }
         val bbw = DoubleArray(n) { (bbU[it] - bbL[it]) / bbM[it] }
         val rank = Ind.percentrank(bbw, c.sqzLook)
-        val quant = Quant.run(cs, atr)
+        val quant = Quant.run(cs, atr, eur)
+        val mlOk = quant.mlTested >= 50 && quant.mlAccuracy > 0.52
         var vetoed = 0
         var sumWinR = 0.0; var nWin = 0; var sumLossR = 0.0; var nLoss = 0; var lastConsec = 0
         val H1 = Htf(htf1, c.trFast, c.trSlow)
@@ -265,11 +290,16 @@ class Brain(private val c: BrainCfg) {
         var equity = c.balance; var peak = c.balance; var maxDD = 0.0
         var sN = 0; var sWin = 0; var sR = 0.0
         val mods = names.map { ModStat(it) }
-        val perf = List(5) { ArrayList<Double>() }
+        val perf = List(6) { ArrayList<Double>() }
         var dayR = 0.0; var dayKey = -1; var consec = 0; var coolUntil = -1
         val events = ArrayList<BrainEvent>()
         var lastResult = "—"
-        val p = c.tp1Pct / 100.0
+        var p = c.tp1Pct / 100.0
+        // streaming supply/demand zones (same rules as Zones.find, no look-ahead)
+        val sdz = ArrayList<SdZone>()
+        val hs = HtfStruct(htf1)
+        // circuit breakers on equity: weekly −5%, total −15% from peak → halt, restart at half size
+        var weekKey = -1; var weekStart = c.balance; var halted = false; var halfSize = false; var haltWeek = -1
 
         var regKind = "trans"; var regDir = 0; var t1 = 0; var t2 = 0; var t3 = 0
         var confL = 50.0; var confS = 50.0
@@ -282,6 +312,7 @@ class Brain(private val c: BrainCfg) {
 
         fun regimeOk(m: Int): Boolean = when (c.mode) {
             "Auto" -> when (m) {
+                5 -> regKind == "trend" || regKind == "trans"
                 0 -> regKind == "trend"
                 1 -> regKind == "range"
                 2 -> regKind == "squeeze" || regKind == "trans" || regKind == "trend"
@@ -310,6 +341,12 @@ class Brain(private val c: BrainCfg) {
             val cal = bkk(t)
             val dk = cal.get(Calendar.YEAR) * 10000 + cal.get(Calendar.MONTH) * 100 + cal.get(Calendar.DAY_OF_MONTH)
             if (dk != dayKey) { dayKey = dk; dayR = 0.0 }
+            val wk = cal.get(Calendar.YEAR) * 100 + cal.get(Calendar.WEEK_OF_YEAR)
+            if (wk != weekKey) {
+                weekKey = wk; weekStart = equity
+                if (halted && wk != haltWeek) { halted = false; halfSize = true }
+            }
+            val h1Struct = hs.at(t)
             val hr = cal.get(Calendar.HOUR_OF_DAY)
             inSess = !c.useSess || (hr >= c.sessStartH && hr < c.sessEndH)
 
@@ -395,6 +432,34 @@ class Brain(private val c: BrainCfg) {
                 if (armSell >= 0 && i - armSell > c.chochWin) armSell = -1
             }
 
+            var zoneL: SdZone? = null; var zoneS: SdZone? = null
+            if (!a.isNaN()) {
+                val keep = ArrayList<SdZone>()
+                for (z in sdz) {
+                    if (if (z.demand) cl[i] < z.bot else cl[i] > z.top) continue
+                    val touched = if (z.demand) l[i] <= z.top else h[i] >= z.bot
+                    if (touched && i > z.start + 3) {
+                        // rejection: wick into the zone, close back outside it in the zone's direction
+                        // rejection on the 1st or 2nd visit: bullish close in the upper half of a demand zone
+                        // (or above it); mirror for supply
+                        val mid = (z.top + z.bot) / 2
+                        if (z.demand && cl[i] > mid && cl[i] > o[i] && z.touches <= 1) zoneL = z
+                        if (!z.demand && cl[i] < mid && cl[i] < o[i] && z.touches <= 1) zoneS = z
+                    }
+                    keep.add(if (touched && i > z.start + 1) z.copy(touches = z.touches + 1) else z)
+                }
+                sdz.clear(); sdz.addAll(keep)
+                val body = cl[i] - o[i]
+                if (abs(body) >= a * 1.5) {
+                    var b = i - 1; var nb = 0
+                    while (b >= 0 && nb < 3 && abs(cl[b] - o[b]) < a * 0.6) { b--; nb++ }
+                    if (nb > 0) {
+                        var zh = Double.NEGATIVE_INFINITY; var zl = Double.POSITIVE_INFINITY
+                        for (k in b + 1 until i) { zh = max(zh, h[k]); zl = min(zl, l[k]) }
+                        if (zh - zl <= a * 2.5) { sdz.add(SdZone(zh, zl, body > 0, b + 1, 0)); if (sdz.size > 8) sdz.removeAt(0) }
+                    }
+                }
+            }
             confL = conf(1); confS = conf(-1)
             if (a.isNaN()) continue
 
@@ -418,7 +483,7 @@ class Brain(private val c: BrainCfg) {
                         else {
                             if (c.moveBE) tSL = tEntry
                             events.add(BrainEvent(t, "TP1", tDir, names[tMod], tTP1, tSL, tTP1, tTP2, tLot, tR1,
-                                "TP1 ✓ ปิด ${c.tp1Pct}% แล้วเลื่อน SL มาที่ทุน"))
+                                "TP1 ✓ ปิด ${(p * 100).toInt()}% แล้วเลื่อน SL มาที่ทุน"))
                         }
                     }
                 } else {
@@ -455,8 +520,12 @@ class Brain(private val c: BrainCfg) {
             dayStop = dayR <= -c.maxDayR
             cooling = coolUntil >= 0 && i < coolUntil
 
+            // circuit breakers
+            if (!halted && (equity < weekStart * 0.95 || equity < peak * 0.85)) { halted = true; haltWeek = weekKey }
+            if (halfSize && equity >= peak) halfSize = false
+
             // ---------------- look for a new trade
-            if (tDir != 0 || !inSess || dayStop || cooling) continue
+            if (tDir != 0 || !inSess || dayStop || cooling || halted) continue
             var cDir = 0; var cMod = -1; var cSL = 0.0; var cTP1 = Double.NaN; var cTP2 = Double.NaN
             fun clampSL(entry: Double, raw: Double, d: Int): Double {
                 val dist = max(a * c.minSlAtr, min(a * c.maxSlAtr, abs(entry - raw)))
@@ -495,6 +564,20 @@ class Brain(private val c: BrainCfg) {
                 cDir = if (trendL) 1 else -1; cMod = 0
                 cSL = clampSL(cl[i], (if (cDir == 1) lo5 else hi5) - cDir * a * 0.2, cDir)
             }
+            val lonNy = hr >= 14 || hr < 1
+            if (cMod == -1 && !newsBlock && allowed(5) && lonNy) {
+                val zl = zoneL; val zs = zoneS
+                if (zl != null && h1Struct >= 0 && t2 != -1) {
+                    cDir = 1; cMod = 5; cSL = clampSL(cl[i], zl.bot - a * 0.3, 1)
+                } else if (zs != null && h1Struct <= 0 && t2 != 1) {
+                    cDir = -1; cMod = 5; cSL = clampSL(cl[i], zs.top + a * 0.3, -1)
+                }
+                if (cMod == 5) {
+                    val r0 = abs(cl[i] - cSL)
+                    cTP1 = cl[i] + cDir * r0 * 0.6
+                    cTP2 = cl[i] + cDir * r0 * 2.0
+                }
+            }
             if (cMod == -1 && !newsBlock && allowed(1) && (rangeL || rangeS) && regDir == 0) {
                 val d = if (rangeL) 1 else -1
                 val sl = clampSL(cl[i], (if (d == 1) l[i] else h[i]) - d * a * 0.5, d)
@@ -503,7 +586,14 @@ class Brain(private val c: BrainCfg) {
                     cDir = d; cMod = 1; cSL = sl; cTP1 = bbM[i]; cTP2 = if (d == 1) bbU[i] else bbL[i]
                 }
             }
-            if (cMod != -1 && c.quantOn && quant.series[i] * cDir < -c.quantVeto) { cMod = -1; vetoed++ }
+            // a pullback naturally has short-term momentum against it, so ZONE is only vetoed by a strong opposite score
+            val vetoAt = if (cMod == 5) 0.5 else c.quantVeto
+            if (cMod != -1 && c.quantOn && quant.series[i] * cDir < -vetoAt) { cMod = -1; vetoed++ }
+            // machine-learning veto (only once the model has proven itself out of sample)
+            if (cMod != -1 && c.quantOn && mlOk && cMod != 5) {
+                val pSide = if (cDir == 1) quant.mlSeries[i] else 1 - quant.mlSeries[i]
+                if (pSide < 0.35) { cMod = -1; vetoed++ }
+            }
             if (cMod != -1) {
                 val risk = abs(cl[i] - cSL)
                 tDir = cDir; tMod = cMod; tEntry = cl[i]; tSL = cSL; tRisk = risk
@@ -511,7 +601,8 @@ class Brain(private val c: BrainCfg) {
                 tTP2 = if (cTP2.isNaN()) cl[i] + cDir * risk * c.tp2R else cTP2
                 tR1 = abs(tTP1 - cl[i]) / risk; tR2 = abs(tTP2 - cl[i]) / risk
                 tHit1 = false; tBar = i; tTime = t
-                tUsd = (if (c.compound) equity else c.balance) * c.riskPct / 100
+                p = if (cMod == 5) 0.70 else c.tp1Pct / 100.0
+                tUsd = (if (c.compound) equity else c.balance) * c.riskPct / 100 * (if (halfSize) 0.5 else 1.0)
                 tLot = floor(tUsd / (risk * c.contract) / 0.01) * 0.01
                 events.add(BrainEvent(t, "ENTRY", cDir, names[cMod], cl[i], tSL, tTP1, tTP2, tLot, 0.0,
                     "%s %s @%.2f SL %.2f TP1 %.2f TP2 %.2f lot %.2f".format(
@@ -527,8 +618,9 @@ class Brain(private val c: BrainCfg) {
             else -> "กำลังเปลี่ยนเฟส ⚖️"
         }
         mods.forEachIndexed { k, m -> m.paused = !perfOk(k) }
-        val active = (0..4).filter { allowed(it) && (it != 4 || c.newsMode == "TRADE") }.map { names[it] }
+        val active = (0..5).filter { allowed(it) && (it != 4 || c.newsMode == "TRADE") }.map { names[it] }
         val guard = when {
+            halted -> "🛑 เบรกฉุกเฉิน: ขาดทุนเกิน 5%/สัปดาห์ หรือ 15% จากจุดสูงสุด — พักถึงสัปดาห์หน้า"
             dayStop -> "🛑 หยุดวันนี้ (ขาดทุนถึงลิมิต)"
             cooling -> "😮‍💨 พักหลังแพ้ติดกัน"
             newsBlock -> "📰 ช่วงข่าว/ช็อก"
@@ -561,6 +653,6 @@ class Brain(private val c: BrainCfg) {
             sN, sWin, sR, mods, events, lastResult,
             (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock,
             quant, Zones.map(cs, atr), cs.subList(from, n), e20.copyOfRange(from, n), e50.copyOfRange(from, n),
-            from, riskDyn, why.toString(), vetoed)
+            from, riskDyn, why.toString(), vetoed, sumWinR, sumLossR, halted)
     }
 }

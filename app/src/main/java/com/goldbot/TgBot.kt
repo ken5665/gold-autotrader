@@ -54,6 +54,48 @@ object TgBot {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
+    /**
+     * Commands typed in the user's group: /stop /start /status /pnl /help.
+     * Only messages from the linked group are obeyed.
+     */
+    fun poll(ctx: Context) {
+        if (!ready(ctx)) return
+        val p = prefs(ctx)
+        val off = p.getLong("bot_offset", 0)
+        val res = call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\"]"))
+        val arr = res.optJSONArray("result") ?: return
+        var next = off
+        for (i in 0 until arr.length()) {
+            val u = arr.getJSONObject(i)
+            next = maxOf(next, u.getLong("update_id") + 1)
+            val msg = u.optJSONObject("message") ?: continue
+            if (msg.optJSONObject("chat")?.get("id")?.toString() != chatId(ctx)) continue
+            val cmd = msg.optString("text").trim().substringBefore('@').substringBefore(' ').lowercase()
+            val reply = handle(ctx, cmd) ?: continue
+            send(ctx, reply)
+        }
+        if (next != off) p.edit().putLong("bot_offset", next).apply()
+    }
+
+    private fun handle(ctx: Context, cmd: String): String? {
+        val st = Store(ctx)
+        return when (cmd) {
+            "/stop" -> { AutoTrader.setEnabled(ctx, false); "⏹️ หยุดการกดเทรดอัตโนมัติแล้ว (ไม้ที่เปิดอยู่ยังมี SL/TP ตามเดิม)" }
+            "/start" -> {
+                AutoTrader.resumeAfterHalt(ctx)
+                val g = AutoTrader.gate(ctx)
+                if (g != null) "🔒 ยังเปิดเงินจริงไม่ได้: $g"
+                else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)" }
+            }
+            "/status" -> "📊 สถานะ\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
+                " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
+            "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
+                "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            else -> null
+        }
+    }
+
     /** Fire-and-forget send. */
     fun send(ctx: Context, text: String) {
         if (!ready(ctx)) return

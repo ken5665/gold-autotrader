@@ -11,6 +11,7 @@ import java.util.TimeZone
 
 class Store(ctx: Context) {
     private val p: SharedPreferences = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
+    private val autoNews: List<Long> = News.times(ctx)
 
     private fun d(k: String, def: Double) = p.getString(k, null)?.toDoubleOrNull() ?: def
     private fun putD(k: String, v: Double) = p.edit().putString(k, v.toString()).apply()
@@ -60,6 +61,9 @@ class Store(ctx: Context) {
     var report: String
         get() = p.getString("report", "")!!
         set(v) = p.edit().putString("report", v).apply()
+    var backtest: String
+        get() = p.getString("backtest", "")!!
+        set(v) = p.edit().putString("backtest", v).apply()
     var lastScan: String
         get() = p.getString("scan", "")!!
         set(v) = p.edit().putString("scan", v).apply()
@@ -74,7 +78,7 @@ class Store(ctx: Context) {
     }
 
     fun cfg() = BrainCfg(
-        mode = mode, newsMode = newsMode, news = newsTimes(),
+        mode = mode, newsMode = newsMode, news = newsTimes() + autoNews,
         balance = balance, riskPct = riskPct, tp1R = tp1R, tp2R = tp2R,
         contract = contract, maxDayR = maxDayR, cost = cost
     )

@@ -101,7 +101,11 @@ data class QuantResult(
     val similar: Int,           // how many past cases that probability is based on
     val expMoveAtr: Double,     // average forward move after similar scores, in ATR
     val features: List<Triple<String, Double, Double>>, // name, current value, weight (IC)
-    val series: DoubleArray     // score for every bar (no look-ahead), used by the brain
+    val series: DoubleArray,    // score for every bar (no look-ahead), used by the brain
+    val mlProb: Double = 0.5,   // machine-learning (logistic regression) probability of an up move
+    val mlSeries: DoubleArray = DoubleArray(0),
+    val mlAccuracy: Double = 0.0, // walk-forward hit rate of the ML model on bars it had not seen
+    val mlTested: Int = 0
 )
 
 /**
@@ -114,10 +118,25 @@ data class QuantResult(
 object Quant {
     const val H = 8
     const val W = 500
-    val names = listOf("Trend EMA20/50", "MACD", "RSI", "Bollinger %B", "Supertrend", "Momentum 10",
+    val baseNames = listOf("Trend EMA20/50", "MACD", "RSI", "Bollinger %B", "Supertrend", "Momentum 10",
         "โครงสร้าง HH/HL", "โซน Demand/Supply", "Stochastic", "Breakout 20")
+    val names get() = baseNames + "ดอลลาร์ (EURUSD)"
 
-    fun features(cs: List<Candle>, atr: DoubleArray): Array<DoubleArray> {
+    /** Dollar proxy: EURUSD up = dollar down (usually good for gold). Aligned to bars closed by time t. */
+    fun dollarFeature(cs: List<Candle>, eur: List<Candle>?): DoubleArray {
+        val out = DoubleArray(cs.size)
+        if (eur == null || eur.size < 30) return out
+        val ea = Ind.rma(Ind.tr(eur), 14)
+        var j = -1
+        for (i in cs.indices) {
+            while (j + 1 < eur.size && eur[j + 1].ct <= cs[i].ct) j++
+            if (j < 10 || ea[j].isNaN() || ea[j] <= 0) continue
+            out[i] = tanh((eur[j].c - eur[j - 10].c) / (2 * ea[j]))
+        }
+        return out
+    }
+
+    fun features(cs: List<Candle>, atr: DoubleArray, eur: List<Candle>? = null): Array<DoubleArray> {
         val n = cs.size
         val cl = DoubleArray(n) { cs[it].c }
         val e20 = Ind.ema(cl, 20)
@@ -132,6 +151,7 @@ object Quant {
         val hi = DoubleArray(n) { cs[it].h }
         val lo = DoubleArray(n) { cs[it].l }
         val f = Array(names.size) { DoubleArray(n) }
+        f[10] = dollarFeature(cs, eur)
 
         // supertrend (ATR mult 3)
         val st = DoubleArray(n)
@@ -206,10 +226,10 @@ object Quant {
         return f
     }
 
-    fun run(cs: List<Candle>, atr: DoubleArray): QuantResult {
+    fun run(cs: List<Candle>, atr: DoubleArray, eur: List<Candle>? = null): QuantResult {
         val n = cs.size
         val K = names.size
-        val f = features(cs, atr)
+        val f = features(cs, atr, eur)
         val fwd = DoubleArray(n) { Double.NaN }
         for (j in 0 until n - H) if (!atr[j].isNaN() && atr[j] > 0) fwd[j] = (cs[j + H].c - cs[j].c) / atr[j]
 
@@ -260,6 +280,54 @@ object Quant {
         }
         val prob = if (tot > 0) ups.toDouble() / tot else 0.5
         val feats = (0 until K).map { Triple(names[it], f[it][n - 1], w[it]) }
-        return QuantResult(cur, prob, tot, if (tot > 0) mv / tot else 0.0, feats, score)
+        val ml = logistic(f, fwd, n)
+        return QuantResult(cur, prob, tot, if (tot > 0) mv / tot else 0.0, feats, score,
+            ml.first[n - 1], ml.first, ml.second, ml.third)
+    }
+
+    /**
+     * Walk-forward logistic regression: every [RETRAIN] bars the model is re-fitted on the last [W]
+     * bars whose outcome is already known (j + H <= i), then used to predict the following bars only.
+     * Returns (probability series, out-of-sample accuracy, number of out-of-sample predictions).
+     */
+    const val RETRAIN = 50
+    fun logistic(f: Array<DoubleArray>, fwd: DoubleArray, n: Int): Triple<DoubleArray, Double, Int> {
+        val K = f.size
+        val prob = DoubleArray(n) { 0.5 }
+        var wts = DoubleArray(K + 1)
+        var trained = false
+        var hits = 0; var tested = 0
+        for (i in 0 until n) {
+            if (i % RETRAIN == 0) {
+                val end = i - H          // last bar with a known outcome
+                val start = max(0, end - W)
+                if (end - start >= 100) {
+                    val w2 = DoubleArray(K + 1)
+                    val lr = 0.05; val l2 = 0.01
+                    repeat(8) {
+                        for (j in start..end) {
+                            if (fwd[j].isNaN() || fwd[j] == 0.0) continue
+                            val y = if (fwd[j] > 0) 1.0 else 0.0
+                            var z = w2[K]
+                            for (k in 0 until K) z += w2[k] * f[k][j]
+                            val pr = 1 / (1 + kotlin.math.exp(-z))
+                            val g = pr - y
+                            for (k in 0 until K) w2[k] -= lr * (g * f[k][j] + l2 * w2[k])
+                            w2[K] -= lr * g
+                        }
+                    }
+                    wts = w2; trained = true
+                }
+            }
+            if (!trained) continue
+            var z = wts[K]
+            for (k in 0 until K) z += wts[k] * f[k][i]
+            prob[i] = 1 / (1 + kotlin.math.exp(-z))
+            if (i + H < n && !fwd[i].isNaN() && fwd[i] != 0.0 && abs(prob[i] - 0.5) > 0.05) {
+                tested++
+                if ((prob[i] > 0.5) == (fwd[i] > 0)) hits++
+            }
+        }
+        return Triple(prob, if (tested > 0) hits.toDouble() / tested else 0.0, tested)
     }
 }

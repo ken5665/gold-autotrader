@@ -116,9 +116,25 @@ class MainActivity : Activity() {
             text = "เปิดให้บอทกดเทรดจริง"
             setTextColor(TXT)
             isChecked = AutoTrader.enabled(this@MainActivity)
-            setOnCheckedChangeListener { _, v -> AutoTrader.setEnabled(this@MainActivity, v); toast(if (v) "บอทจะกดเทรดใน MT5 เมื่อมีสัญญาณ" else "ปิดการกดเทรดแล้ว") }
+            setOnCheckedChangeListener { b, v ->
+                val g = if (v) AutoTrader.gate(this@MainActivity) else null
+                if (g != null) {
+                    b.isChecked = false
+                    toast("🔒 $g")
+                } else {
+                    AutoTrader.setEnabled(this@MainActivity, v)
+                    toast(if (v) "บอทจะกดเทรดใน MT5 เมื่อมีสัญญาณ" else "ปิดการกดเทรดแล้ว")
+                }
+            }
         }
         at.addView(autoSw)
+        at.addView(Switch(this).apply {
+            text = "บัญชีใน MT5 ตอนนี้เป็นบัญชี Demo (ปลดล็อกให้ทดสอบได้)"
+            setTextColor(TXT)
+            isChecked = AutoTrader.isDemo(this@MainActivity)
+            setOnCheckedChangeListener { _, v -> AutoTrader.setDemo(this@MainActivity, v) }
+        })
+        at.addView(text("🔒 เงินจริงจะปลดล็อกเมื่อทดสอบเดินหน้าครบ 40 ไม้ และผลเฉลี่ยเป็นบวก · เบรกฉุกเฉิน: −2%/วัน, −5%/สัปดาห์, −15% หยุดทั้งระบบ · คำสั่งในกลุ่ม: /status /pnl /stop /start", 12f, MUT))
         at.addView(text("เทรดตามสัญญาณจาก", 13f, MUT))
         at.addView(choices(listOf("TG" to "กลุ่ม Telegram", "ULTRA" to "สมอง ULTRA", "BOTH" to "ทั้งคู่"), AutoTrader.source(this)) { AutoTrader.setSource(this, it) })
         at.addView(button("🧪 ทดสอบกดเทรด (กรอกให้ดู ไม่ส่งจริง)") {
@@ -141,6 +157,29 @@ class MainActivity : Activity() {
         chart = ChartView(this)
         ch.addView(chart)
         root.addView(ch)
+
+        // ---- backtest
+        val bt = card()
+        bt.addView(text("🧪 Backtest + Stress test", 15f, ACC, bold = true))
+        bt.addView(text("จำลองสมองทั้งหมดย้อนหลังบนไทม์เฟรมที่เลือก แล้วทดสอบซ้ำด้วยค่าใช้จ่าย 2 เท่า", 12f, MUT))
+        val btTv = text(st.backtest.ifEmpty { "ยังไม่เคยรัน" }, 13f, TXT).apply { typeface = Typeface.MONOSPACE }
+        val btRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (bars in listOf(3000, 6000, 10000)) {
+            val b = Button(this)
+            b.text = "$bars แท่ง"; b.isAllCaps = false; b.textSize = 12f
+            b.setOnClickListener {
+                btTv.text = "กำลังเริ่ม…"
+                Thread {
+                    val res = try { Backtest.run(this, bars) { msg -> ui.post { btTv.text = msg } } }
+                              catch (e: Exception) { "ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}" }
+                    ui.post { btTv.text = res }
+                }.start()
+            }
+            btRow.addView(b, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        bt.addView(btRow)
+        bt.addView(btTv)
+        root.addView(bt)
 
         // ---- status / brain card
         val stCard = card()
@@ -166,7 +205,7 @@ class MainActivity : Activity() {
         set.addView(text("ตั้งค่าขั้นสูง (ไม่ต้องแตะก็ได้)", 16f, ACC, bold = true))
         set.addView(text("ท่าเทรด", 13f, MUT))
         set.addView(choices(listOf("Auto" to "Auto", "ALL" to "ทุกท่า", "TREND" to "Trend", "RANGE" to "Range",
-            "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News"), st.mode) { st.mode = it })
+            "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News", "ZONE" to "Zone ย่อ"), st.mode) { st.mode = it })
         set.addView(text("Auto = อ่านสภาพตลาดแล้วเลือกท่าเอง · ทุกท่า = เข้าบ่อยขึ้น เสี่ยงขึ้น", 12f, MUT))
         set.addView(text("ไทม์เฟรม", 13f, MUT))
         set.addView(choices(listOf("1m", "5m", "15m", "30m", "1h", "4h").map { it to it }, st.interval) { st.interval = it })
@@ -296,7 +335,10 @@ class MainActivity : Activity() {
         SignalService.lastBrain?.let { if (chart.data !== it) chart.data = it }
         reportTv.text = if (st.report.isEmpty()) "กด 'เช็คตลาดตอนนี้'" else st.report
         botTv.text = if (TgBot.ready(this)) "✅ เชื่อมกับกลุ่ม \"${TgBot.chatTitle(this)}\" แล้ว" else "❌ ยังไม่ได้เชื่อมกลุ่ม"
+        autoSw.isChecked = AutoTrader.enabled(this)
         autoTv.text = (if (ScreenService.instance != null) "✅ Accessibility เปิดแล้ว\n" else "❌ ยังไม่เปิด Accessibility (ดูการ์ดด้านล่าง)\n") +
+            (AutoTrader.gate(this)?.let { "🔒 $it\n" } ?: "🔓 ปลดล็อกแล้ว\n") +
+            Forward.summary(this, AutoTrader.source(this)) + "\n" +
             AutoTrader.lastLog(this).lines().take(6).joinToString("\n")
         val listenerOn = (android.provider.Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
         tgTv.text = (if (listenerOn) "✅ อ่านแจ้งเตือนได้แล้ว\n" else "❌ ยังไม่เปิดสิทธิ์อ่านแจ้งเตือน\n") + TgEngine.stats(this)

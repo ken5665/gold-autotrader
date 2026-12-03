@@ -20,7 +20,11 @@ import kotlin.math.min
 /** One order to place in MT5. Prices are either broker prices (Telegram) or PAXG prices (ULTRA). */
 data class TradeReq(
     val side: Int, val entry: Double, val sl: Double, val tp: Double,
-    val source: String, val paxgPrices: Boolean
+    val source: String, val paxgPrices: Boolean,
+    /** first target; when the lot allows, the order is split: 70% to TP1, 30% runner to TP. */
+    val tp1: Double = Double.NaN,
+    /** 0 = normal, 2 = runner leg of a split order (skips the one-position checks) */
+    val leg: Int = 0, val lotOverride: Double = 0.0, val slDistOverride: Double = 0.0
 )
 
 /**
@@ -33,6 +37,7 @@ object AutoTrader {
     private const val PKG = "net.metaquotes.metatrader5"
     private const val ID = "$PKG:id/"
     private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var pendingRunner: TradeReq? = null
     /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio. */
     const val MAX_MINLOT_LOSS = 0.30
     /** SL distance limits in price units (gold: 1.00 = 100 points). */
@@ -96,12 +101,65 @@ object AutoTrader {
         return last == -side && System.currentTimeMillis() - t < 6 * 3600_000L
     }
 
+    // ---------------------------------------------------------------- real-money guards
+    /**
+     * Called when MT5 shows free margin with no position open (= equity). Keeps the portfolio
+     * size in sync with the real account and updates the day/week/peak marks for the breakers.
+     */
+    fun recordEquity(ctx: Context, eq: Double) {
+        if (eq <= 0) return
+        val st = Store(ctx)
+        st.balance = eq
+        val p = prefs(ctx)
+        val cal = Calendar.getInstance()
+        val day = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+        val week = cal.get(Calendar.YEAR) * 100 + cal.get(Calendar.WEEK_OF_YEAR)
+        val e = p.edit()
+        if (p.getInt("eq_day", -1) != day) e.putInt("eq_day", day).putFloat("eq_day_start", eq.toFloat())
+        if (p.getInt("eq_week", -1) != week) e.putInt("eq_week", week).putFloat("eq_week_start", eq.toFloat())
+        if (eq > p.getFloat("eq_peak", 0f)) e.putFloat("eq_peak", eq.toFloat()).putBoolean("half_size", false)
+        e.apply()
+    }
+
+    /** Returns a reason to stop, or null. Daily −2%, weekly −5%, −15% from peak (needs /start to resume). */
+    fun breaker(ctx: Context, eq: Double): String? {
+        val p = prefs(ctx)
+        if (p.getBoolean("hard_halt", false)) return "🛑 หยุดทั้งระบบ (เคยขาดทุน 15% จากจุดสูงสุด) — พิมพ์ /start ในกลุ่มเพื่อเริ่มใหม่แบบครึ่งขนาด"
+        val ds = p.getFloat("eq_day_start", 0f).toDouble()
+        val ws = p.getFloat("eq_week_start", 0f).toDouble()
+        val pk = p.getFloat("eq_peak", 0f).toDouble()
+        if (pk > 0 && eq < pk * 0.85) { p.edit().putBoolean("hard_halt", true).apply(); return "🛑 พอร์ตลด 15% จากจุดสูงสุด — หยุดทั้งระบบ" }
+        if (ws > 0 && eq < ws * 0.95) return "⏸️ ขาดทุนสัปดาห์นี้เกิน 5% — พักถึงสัปดาห์หน้า"
+        if (ds > 0 && eq < ds * 0.98) return "⏸️ ขาดทุนวันนี้เกิน 2% — พักถึงพรุ่งนี้"
+        return null
+    }
+
+    fun resumeAfterHalt(ctx: Context) = prefs(ctx).edit().putBoolean("hard_halt", false).putBoolean("half_size", true)
+        .putFloat("eq_peak", Store(ctx).balance.toFloat()).apply()
+
+    fun isDemo(ctx: Context) = prefs(ctx).getBoolean("is_demo", false)
+    fun setDemo(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("is_demo", v).apply()
+
+    /** Go-live gate: real money only after ≥40 forward trades with positive expectancy and DD ≤ 15R·1%. */
+    fun gate(ctx: Context): String? {
+        if (isDemo(ctx)) return null
+        val rs = Forward.results(ctx, source(ctx))
+        if (rs.size < 40) return "ยังทดสอบเดินหน้าไม่ครบ: ${rs.size}/40 ไม้ (หรือติ๊กว่าเป็นบัญชี Demo)"
+        val exp = rs.average()
+        var cum = 0.0; var pk = 0.0; var dd = 0.0
+        for (r in rs) { cum += r; pk = maxOf(pk, cum); dd = maxOf(dd, pk - cum) }
+        if (exp <= 0) return "ผลเดินหน้ายังขาดทุน (เฉลี่ย %+.2fR/ไม้)".format(exp)
+        if (dd > 15) return "ผลเดินหน้า DD %.1fR เกินเกณฑ์".format(dd)
+        return null
+    }
+
     /** Lot from the portfolio: 1% risk; if that is below 0.01, use 0.01 only when the loss stays ≤ 10%. */
     fun lotFor(ctx: Context, dist: Double): Pair<Double, String?> {
         val st = Store(ctx)
         val perLot = dist * st.contract
         if (perLot <= 0) return 0.0 to "SL ผิดปกติ"
-        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1)
+        val half = if (prefs(ctx).getBoolean("half_size", false)) 0.5 else 1.0
+        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1) * half
         val lot = floor(st.balance * risk / 100 / perLot / 0.01) * 0.01
         if (lot >= 0.01) return lot to null
         val minLoss = 0.01 * perLot
@@ -119,7 +177,15 @@ object AutoTrader {
             if (src == "TG" && !isTg || src == "ULTRA" && isTg) return
         }
         worker.execute {
-            val msg = try { execute(app, r, dryRun) } catch (e: Exception) { "❌ ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}" }
+            pendingRunner = null
+            var msg = try { execute(app, r, dryRun) } catch (e: Exception) { "❌ ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}" }
+            val run2 = pendingRunner
+            if (!dryRun && run2 != null && msg.startsWith("✅")) {
+                pendingRunner = null
+                Thread.sleep(2000)
+                val m2 = try { execute(app, run2, false) } catch (e: Exception) { "❌ ไม้วิ่งต่อผิดพลาด: ${e.javaClass.simpleName}" }
+                msg += "\n— ไม้วิ่งต่อ —\n" + m2
+            }
             log(app, msg)
             if (!dryRun) TgBot.send(app, "🤖 สั่งเทรดใน MT5\n$msg")
             Handler(Looper.getMainLooper()).post {
@@ -232,11 +298,10 @@ object AutoTrader {
         val sigSl = abs(r.entry - r.sl)
         val sigTp = abs(r.tp - r.entry)
         if (sigSl <= 0 || sigTp <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
-        val (slDist, tpDist, stopWhy) = if (r.source == "ทดสอบ") Triple(sigSl, sigTp, "ทดสอบ") else planStops(sigSl, sigTp)
-        val (lot, why) = lotFor(ctx, slDist)
-        if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
-        if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
-        // never ask for more than the free margin allows (MT5 shows margin for the current volume)
+        var (slDist, tpDist, stopWhy) = if (r.source == "ทดสอบ") Triple(sigSl, sigTp, "ทดสอบ") else planStops(sigSl, sigTp)
+        if (r.slDistOverride > 0) slDist = r.slDistOverride
+
+        // real account state: free margin with no open position = equity
         run {
             val curVol = num(inSheet("volume_lots_input")?.text) ?: 0.01
             val m = money(inSheet("margin_value")?.text)
@@ -244,11 +309,41 @@ object AutoTrader {
             if (m != null && free != null && m > 0 && curVol > 0) {
                 val maxLot = floor(free / (m / curVol) * 0.9 / 0.01) * 0.01
                 if (maxLot < 0.01) return abort("⏭️ ข้าม $side: หลักประกันไม่พอ (ว่าง $free USD) — มีไม้เปิดค้างอยู่")
-                // one position at a time for small accounts: if a lot of margin is already in use, wait
-                val bal = Store(ctx).balance
-                if (free < bal * 0.6) return abort("⏭️ ข้าม $side: มีไม้เปิดอยู่แล้ว (หลักประกันว่าง $free จาก ~$bal USD) — บอทเปิดทีละไม้")
+                if (r.leg != 2) {
+                    val bal = Store(ctx).balance
+                    // one position at a time: if a lot of margin is already in use, wait
+                    if (free < bal * 0.6) return abort("⏭️ ข้าม $side: มีไม้เปิดอยู่แล้ว (หลักประกันว่าง $free จาก ~$bal USD) — บอทเปิดทีละไม้")
+                    if (!dry) {
+                        recordEquity(ctx, free)
+                        breaker(ctx, free)?.let { return abort(it) }
+                    }
+                }
             }
         }
+
+        var (lot, why) = if (r.lotOverride > 0) r.lotOverride to null else lotFor(ctx, slDist)
+        if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
+        if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
+
+        // staged exit: 70% to TP1, 30% runner to TP (sent as a second order right after this one)
+        var runner: TradeReq? = null
+        if (r.leg == 0 && !r.tp1.isNaN() && r.source != "ทดสอบ") {
+            val tp1Dist = maxOf(abs(r.tp1 - r.entry), slDist * 0.6)
+            if (lot >= 0.02) {
+                val lotA = maxOf(0.01, floor(lot * 0.7 / 0.01) * 0.01)
+                val lotB = Math.round((lot - lotA) * 100) / 100.0
+                if (lotB >= 0.01) {
+                    runner = r.copy(leg = 2, lotOverride = lotB, slDistOverride = slDist)
+                    lot = lotA; tpDist = tp1Dist
+                    stopWhy += " · แบ่งไม้: ${fmt(lotA)} lot ที่ TP1 + ${fmt(lotB)} lot วิ่งต่อ"
+                }
+            } else if (r.paxgPrices) {
+                // single minimum lot from the brain: take profit at 1R instead of a far target
+                tpDist = slDist
+                stopWhy += " · lot เดียว: TP ที่ 1R"
+            }
+        }
+        if (r.leg == 2) stopWhy += " · ไม้วิ่งต่อ (runner)"
         val riskUsd = slDist * lot * contract
         val rewardUsd = tpDist * lot * contract
 
@@ -309,7 +404,7 @@ object AutoTrader {
         rememberSide(ctx, r.side)
         Thread.sleep(3500)
         snap(ctx, "6 หลังกดส่งคำสั่ง")
-        countTrade(ctx)
+        if (r.leg != 2) countTrade(ctx)
         // read what MT5 answered (error dialogs, "done", etc.)
         val keys = listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid",
             "not enough", "no money", "market closed", "off quotes", "requote", "สำเร็จ", "done", "executed")
@@ -321,6 +416,7 @@ object AutoTrader {
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         walk(root())
+        pendingRunner = runner
         val bad = said.any { t -> listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid", "not enough", "no money", "market closed", "off quotes", "requote").any { t.contains(it, true) } }
         back()
         return if (bad) "⚠️ กดส่งแล้วแต่ MT5 แจ้งว่า: ${said.joinToString(" / ")}\n$summary — เช็คในแท็บ Trade"
@@ -331,8 +427,9 @@ object AutoTrader {
     // ---------------------------------------------------------------- the flow
     private fun execute(ctx: Context, r: TradeReq, dry: Boolean): String {
         if (svc() == null) return "❌ ยังไม่ได้เปิดสิทธิ์ Accessibility ให้ Gold AutoTrader"
-        if (!dry && tradesToday(ctx) >= 3) return "⏸️ ครบ 3 ไม้ต่อวันแล้ว ไม่เปิดเพิ่ม"
-        if (!dry && recentOpposite(ctx, r.side)) return "⏭️ ข้าม: ไม้ล่าสุดเป็นฝั่งตรงข้าม (ภายใน 6 ชม.) — บอทไม่เปิดไม้สวนกันเอง"
+        if (!dry && r.leg != 2 && tradesToday(ctx) >= 3) return "⏸️ ครบ 3 ไม้ต่อวันแล้ว ไม่เปิดเพิ่ม"
+        if (!dry && r.leg != 2 && gate(ctx) != null) return "🔒 ยังไม่ปลดล็อกเงินจริง: ${gate(ctx)}"
+        if (!dry && r.leg != 2 && recentOpposite(ctx, r.side)) return "⏭️ ข้าม: ไม้ล่าสุดเป็นฝั่งตรงข้าม (ภายใน 6 ชม.) — บอทไม่เปิดไม้สวนกันเอง"
         val sym = symbol(ctx)
         val side = if (r.side == 1) "BUY" else "SELL"
 
