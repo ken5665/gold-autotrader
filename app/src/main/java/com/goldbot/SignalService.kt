@@ -98,6 +98,8 @@ class SignalService : Service() {
                 "ท่าที่ใช้ตอนนี้: " + (if (r.active.isEmpty()) "—" else r.active.joinToString(" · ")),
                 "ท่าที่พัก (ผลแย่): " + (if (r.paused.isEmpty()) "—" else r.paused.joinToString(" · ")),
                 "สถานะ: ${r.guard}",
+                "เทรนด์หลัก ($h2): ${r.mainTrend.th}" + (if (r.mainExhausted) " · ⚠️ ยืดเกินไป (เปิดให้สวนได้ครึ่งขนาด)" else "") + "\n  " + r.mainWhy +
+                    "\n  ผลย้อนหลัง: กันไม้สวนเทรนด์ ${r.trendBlocked} ครั้ง · อนุญาตสวนแบบยืดหยุ่น ${r.counterTrades} ไม้",
                 "",
                 quantText(r),
                 "โซน: " + (r.map?.zones?.joinToString(" · ") { (if (it.demand) "D " else "S ") + "%.1f–%.1f".format(it.bot, it.top) } ?: "—"),
@@ -127,7 +129,7 @@ class SignalService : Service() {
                 st.addLog("[${e.module}] " + e.text)
                 if (notifyNew) notifyEvent(ctx, e)
                 if (notifyNew && e.kind == "ENTRY")
-                    AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true, tp1 = e.tp1))
+                    AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true, tp1 = e.tp1, sizeMult = e.size))
                 if (e.kind == "EXIT") Forward.add(ctx, "ULTRA", e.r)
             }
             if (r.events.any { it.time == r.lastTime }) st.lastEventTime = r.lastTime
@@ -141,6 +143,13 @@ class SignalService : Service() {
                     ?: Intent(ctx, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val side = if (e.side == 1) "BUY" else "SELL"
+            if (e.kind == "TREND") {
+                val n = Notification.Builder(ctx, CH_SIG).setSmallIcon(android.R.drawable.stat_notify_more)
+                    .setContentTitle("🔄 " + e.text).setContentText("บอทจะเทรดตามทิศใหม่ และจำกัดไม้สวนทาง").setAutoCancel(true).build()
+                ctx.getSystemService(NotificationManager::class.java).notify(((e.time / 1000) % 100000).toInt() * 10 + 9, n)
+                TgBot.send(ctx, "🔄 " + e.text)
+                return
+            }
             val title = when (e.kind) {
                 "ENTRY" -> (if (e.side == 1) "🟢 " else "🔴 ") + "$side ทองคำ · ${e.module} · lot %.2f".format(e.lot)
                 "TP1" -> "🎯 TP1 แล้ว ($side ${e.module})"

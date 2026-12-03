@@ -24,7 +24,9 @@ data class TradeReq(
     /** first target; when the lot allows, the order is split: 70% to TP1, 30% runner to TP. */
     val tp1: Double = Double.NaN,
     /** 0 = normal, 2 = runner leg of a split order (skips the one-position checks) */
-    val leg: Int = 0, val lotOverride: Double = 0.0, val slDistOverride: Double = 0.0
+    val leg: Int = 0, val lotOverride: Double = 0.0, val slDistOverride: Double = 0.0,
+    /** 0.5 for counter-trend trades, 0.75 when the main trend is unclear */
+    val sizeMult: Double = 1.0
 )
 
 /**
@@ -154,12 +156,12 @@ object AutoTrader {
     }
 
     /** Lot from the portfolio: 1% risk; if that is below 0.01, use 0.01 only when the loss stays ≤ 10%. */
-    fun lotFor(ctx: Context, dist: Double): Pair<Double, String?> {
+    fun lotFor(ctx: Context, dist: Double, sizeMult: Double = 1.0): Pair<Double, String?> {
         val st = Store(ctx)
         val perLot = dist * st.contract
         if (perLot <= 0) return 0.0 to "SL ผิดปกติ"
         val half = if (prefs(ctx).getBoolean("half_size", false)) 0.5 else 1.0
-        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1) * half
+        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1) * half * sizeMult
         val lot = floor(st.balance * risk / 100 / perLot / 0.01) * 0.01
         if (lot >= 0.01) return lot to null
         val minLoss = 0.01 * perLot
@@ -321,7 +323,7 @@ object AutoTrader {
             }
         }
 
-        var (lot, why) = if (r.lotOverride > 0) r.lotOverride to null else lotFor(ctx, slDist)
+        var (lot, why) = if (r.lotOverride > 0) r.lotOverride to null else lotFor(ctx, slDist, r.sizeMult)
         if (lot <= 0) return abort("⏭️ ข้าม $side: $why")
         if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
 

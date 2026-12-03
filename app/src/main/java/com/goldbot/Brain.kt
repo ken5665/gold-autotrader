@@ -37,9 +37,14 @@ data class BrainCfg(
     val quantOn: Boolean = true, val quantVeto: Double = 0.1
 )
 
+/** Main (higher-timeframe) trend state. */
+enum class MainTrend(val th: String, val dir: Int) {
+    STRONG_UP("ขาขึ้นแข็งแรง", 1), UP("ขาขึ้น", 1), NEUTRAL("ไม่มีทิศชัด", 0), DOWN("ขาลง", -1), STRONG_DOWN("ขาลงแข็งแรง", -1)
+}
+
 data class BrainEvent(val time: Long, val kind: String, val side: Int, val module: String,
                       val price: Double, val sl: Double, val tp1: Double, val tp2: Double,
-                      val lot: Double, val r: Double, val text: String)
+                      val lot: Double, val r: Double, val text: String, val size: Double = 1.0)
 
 data class OpenPos(val side: Int, val module: String, val entry: Double, val sl: Double,
                    val tp1: Double, val tp2: Double, val lot: Double, val hit1: Boolean, val time: Long)
@@ -57,7 +62,9 @@ data class BrainResult(
     val quant: QuantResult? = null, val map: MarketMap? = null,
     val chart: List<Candle> = emptyList(), val ema20: DoubleArray = DoubleArray(0), val ema50: DoubleArray = DoubleArray(0),
     val chartOffset: Int = 0, val riskDyn: Double = 1.0, val riskWhy: String = "", val vetoed: Int = 0,
-    val grossWinR: Double = 0.0, val grossLossR: Double = 0.0, val halted: Boolean = false
+    val grossWinR: Double = 0.0, val grossLossR: Double = 0.0, val halted: Boolean = false,
+    val mainTrend: MainTrend = MainTrend.NEUTRAL, val mainExhausted: Boolean = false, val mainWhy: String = "",
+    val trendBlocked: Int = 0, val counterTrades: Int = 0
 )
 
 object Ind {
@@ -224,6 +231,59 @@ class Brain(private val c: BrainCfg) {
     private class Zone(val top: Double, val bot: Double, var used: Boolean = false)
 
     /** Trend of a higher TF using only HTF bars fully closed before `t`. */
+    /**
+     * Main trend from the higher timeframe (H4 for M15 charts): EMA50/200, swing structure and ADX.
+     * Uses only HTF bars closed by time t. Also flags "exhaustion" (far from EMA50 or RSI extreme),
+     * which is the only situation where a small counter-trend trade is allowed.
+     */
+    private class MainGov(cs: List<Candle>) {
+        val ct = cs.map { it.ct }
+        val cl = cs.map { it.c }.toDoubleArray()
+        val e50 = Ind.ema(cl, 50)
+        val e200 = Ind.ema(cl, 200)
+        val atr = Ind.rma(Ind.tr(cs), 14)
+        val rsi = Ind.rsi(cl, 14)
+        val adx = if (cs.size > 30) Ind.dmi(cs, 14) else null
+        val struct = IntArray(cs.size)
+        init {
+            if (cs.size > 12) {
+                val (sw, _) = Zones.swings(cs)
+                var lastH = ""; var lastL = ""; var j = 0
+                val sorted = sw.sortedBy { it.idx }
+                for (i in cs.indices) {
+                    while (j < sorted.size && sorted[j].idx + 5 <= i) {
+                        if (sorted[j].high) lastH = sorted[j].label else lastL = sorted[j].label; j++
+                    }
+                    struct[i] = if (lastH == "HH" && lastL == "HL") 1 else if (lastH == "LH" && lastL == "LL") -1 else 0
+                }
+            }
+        }
+        var j = -1
+        fun at(t: Long): Triple<MainTrend, Boolean, String> {
+            while (j + 1 < ct.size && ct[j + 1] <= t) j++
+            if (j < 0 || e50[j].isNaN()) return Triple(MainTrend.NEUTRAL, false, "ข้อมูล HTF ยังไม่พอ")
+            val slow = if (e200[j].isNaN()) e50[j] else e200[j]
+            val st = struct[j]
+            val strong = adx != null && !adx.third[j].isNaN() && adx.third[j] >= 25
+            val up = cl[j] > slow && e50[j] >= slow
+            val dn = cl[j] < slow && e50[j] <= slow
+            val mt = when {
+                up && st == 1 && strong -> MainTrend.STRONG_UP
+                up && st >= 0 -> MainTrend.UP
+                dn && st == -1 && strong -> MainTrend.STRONG_DOWN
+                dn && st <= 0 -> MainTrend.DOWN
+                else -> MainTrend.NEUTRAL
+            }
+            val a = atr[j]
+            val stretched = !a.isNaN() && a > 0 && abs(cl[j] - e50[j]) > 3 * a
+            val rsiX = !rsi[j].isNaN() && ((mt.dir == 1 && rsi[j] > 75) || (mt.dir == -1 && rsi[j] < 25))
+            val why = "ราคา%sEMA200 · EMA50%sEMA200 · โครงสร้าง %s%s".format(
+                if (cl[j] > slow) "เหนือ" else "ใต้", if (e50[j] >= slow) "เหนือ" else "ใต้",
+                when (st) { 1 -> "HH/HL"; -1 -> "LH/LL"; else -> "ผสม" }, if (strong) " · ADX แรง" else "")
+            return Triple(mt, stretched || rsiX, why)
+        }
+    }
+
     private class Htf(cs: List<Candle>, fast: Int, slow: Int) {
         val ct = cs.map { it.ct }
         val cl = cs.map { it.c }.toDoubleArray()
@@ -298,6 +358,9 @@ class Brain(private val c: BrainCfg) {
         // streaming supply/demand zones (same rules as Zones.find, no look-ahead)
         val sdz = ArrayList<SdZone>()
         val hs = HtfStruct(htf1)
+        val gov = MainGov(htf2)
+        var mainNow = MainTrend.NEUTRAL; var exhNow = false; var mainWhy = ""
+        var trendBlocked = 0; var counterTrades = 0; var prevMain: MainTrend? = null
         // circuit breakers on equity: weekly −5%, total −15% from peak → halt, restart at half size
         var weekKey = -1; var weekStart = c.balance; var halted = false; var halfSize = false; var haltWeek = -1
 
@@ -357,6 +420,13 @@ class Brain(private val c: BrainCfg) {
             } else 0
             t2 = H1.at(t)
             t3 = H2.at(t)
+            run {
+                val (mt, ex, why) = gov.at(t)
+                if (prevMain != null && mt != prevMain && (mt.dir != prevMain!!.dir))
+                    events.add(BrainEvent(t, "TREND", mt.dir, "MAIN", cl[i], 0.0, 0.0, 0.0, 0.0, 0.0,
+                        "เทรนด์หลักเปลี่ยน: ${prevMain!!.th} → ${mt.th}"))
+                prevMain = mt; mainNow = mt; exhNow = ex; mainWhy = why
+            }
             val trendUp = t1 == 1 && (!c.useTf2 || t2 == 1) && (!c.useTf3 || t3 == 1)
             val trendDn = t1 == -1 && (!c.useTf2 || t2 == -1) && (!c.useTf3 || t3 == -1)
 
@@ -594,6 +664,27 @@ class Brain(private val c: BrainCfg) {
                 val pSide = if (cDir == 1) quant.mlSeries[i] else 1 - quant.mlSeries[i]
                 if (pSide < 0.35) { cMod = -1; vetoed++ }
             }
+            // ---- main-trend governor: trade with the main trend, flex only when it is weak or exhausted
+            var size = 1.0
+            if (cMod != -1) {
+                val withTrend = mainNow.dir == 0 || mainNow.dir == cDir
+                val counterOk = when {
+                    withTrend -> true
+                    // strong trend: counter-trend only if exhausted, from a reversal-type setup, small size
+                    mainNow == MainTrend.STRONG_UP || mainNow == MainTrend.STRONG_DOWN ->
+                        exhNow && (cMod == 1 || cMod == 3)
+                    // normal trend: counter-trend when exhausted, or H1 structure already turned
+                    else -> exhNow || h1Struct == cDir
+                }
+                if (!counterOk) { cMod = -1; trendBlocked++ }
+                else if (!withTrend) {
+                    size = 0.5; counterTrades++
+                    // counter-trend: quick target, no runner
+                    val r0 = abs(cl[i] - cSL)
+                    cTP1 = cl[i] + cDir * r0 * 1.0; cTP2 = cTP1
+                }
+                else if (mainNow.dir == 0) size = 0.75
+            }
             if (cMod != -1) {
                 val risk = abs(cl[i] - cSL)
                 tDir = cDir; tMod = cMod; tEntry = cl[i]; tSL = cSL; tRisk = risk
@@ -602,11 +693,13 @@ class Brain(private val c: BrainCfg) {
                 tR1 = abs(tTP1 - cl[i]) / risk; tR2 = abs(tTP2 - cl[i]) / risk
                 tHit1 = false; tBar = i; tTime = t
                 p = if (cMod == 5) 0.70 else c.tp1Pct / 100.0
-                tUsd = (if (c.compound) equity else c.balance) * c.riskPct / 100 * (if (halfSize) 0.5 else 1.0)
+                tUsd = (if (c.compound) equity else c.balance) * c.riskPct / 100 * (if (halfSize) 0.5 else 1.0) * size
                 tLot = floor(tUsd / (risk * c.contract) / 0.01) * 0.01
                 events.add(BrainEvent(t, "ENTRY", cDir, names[cMod], cl[i], tSL, tTP1, tTP2, tLot, 0.0,
                     "%s %s @%.2f SL %.2f TP1 %.2f TP2 %.2f lot %.2f".format(
-                        if (cDir == 1) "BUY" else "SELL", names[cMod], cl[i], tSL, tTP1, tTP2, tLot)))
+                        if (cDir == 1) "BUY" else "SELL", names[cMod], cl[i], tSL, tTP1, tTP2, tLot) +
+                        (if (mainNow.dir != 0 && mainNow.dir != cDir) " · สวนเทรนด์หลัก (ครึ่งขนาด)" else " · เทรนด์หลัก: ${mainNow.th}"),
+                    size))
             }
         }
 
@@ -653,6 +746,7 @@ class Brain(private val c: BrainCfg) {
             sN, sWin, sR, mods, events, lastResult,
             (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock,
             quant, Zones.map(cs, atr), cs.subList(from, n), e20.copyOfRange(from, n), e50.copyOfRange(from, n),
-            from, riskDyn, why.toString(), vetoed, sumWinR, sumLossR, halted)
+            from, riskDyn, why.toString(), vetoed, sumWinR, sumLossR, halted,
+            mainNow, exhNow, mainWhy, trendBlocked, counterTrades)
     }
 }
