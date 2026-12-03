@@ -233,7 +233,10 @@ object AutoTrader {
             val free = money(inSheet("free_margin_value")?.text)
             if (m != null && free != null && m > 0 && curVol > 0) {
                 val maxLot = floor(free / (m / curVol) * 0.9 / 0.01) * 0.01
-                if (maxLot < 0.01) return abort("⏭️ ข้าม $side: หลักประกันไม่พอ (ว่าง $free USD)")
+                if (maxLot < 0.01) return abort("⏭️ ข้าม $side: หลักประกันไม่พอ (ว่าง $free USD) — มีไม้เปิดค้างอยู่")
+                // one position at a time for small accounts: if a lot of margin is already in use, wait
+                val bal = Store(ctx).balance
+                if (free < bal * 0.6) return abort("⏭️ ข้าม $side: มีไม้เปิดอยู่แล้ว (หลักประกันว่าง $free จาก ~$bal USD) — บอทเปิดทีละไม้")
             }
         }
         val riskUsd = slDist * lot * contract
@@ -328,6 +331,12 @@ object AutoTrader {
             ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(PKG)
         ctx.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         Thread.sleep(2500)
+        // MT5 sometimes opens as a small floating window — press the system "maximize" button
+        svc()?.windows?.forEach { w ->
+            w.root?.findAccessibilityNodeInfosByViewId("com.android.systemui:id/maximize_window")?.firstOrNull()?.let {
+                it.performAction(AccessibilityNodeInfo.ACTION_CLICK); Thread.sleep(1200)
+            }
+        }
         snap(ctx, "1 เปิด MT5")
         if (root() == null) return "❌ เปิด MT5 ไม่ขึ้น (จอล็อกอยู่?) — ตั้งล็อกจอเป็น 'ไม่มี' ตอนให้บอทเทรด"
 
