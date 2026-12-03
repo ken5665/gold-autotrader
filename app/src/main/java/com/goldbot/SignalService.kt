@@ -68,6 +68,30 @@ class SignalService : Service() {
                 (if (r.vetoed > 0) "\nQuant ยับยั้งไม้สวนทาง ${r.vetoed} ครั้งในผลย้อนหลัง" else "")
         }
 
+        @Volatile var lastLiq: LiqMap? = null
+
+        /** Today's plan in the user's style, prices shifted to the broker by the measured PAXG→broker offset. */
+        fun planText(ctx: Context): String {
+            val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด รอบอทเช็คราคา 1 รอบ"
+            val lq = Liquidity.build(Market.candles("1h", 500))
+            val off = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getFloat("broker_off", 0f).toDouble()
+            return TradePlan.text(lq, r.mainTrend, r.mainWhy, off)
+        }
+
+        /** Morning message after 08:00 Bangkok, once per day (force = send now). */
+        fun morningBrief(ctx: Context, force: Boolean): String {
+            val now = System.currentTimeMillis()
+            val day = Session.dayKey(now)
+            val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
+            if (!force && (!Session.open(now) || p.getInt("brief_day", -1) == day || !TgBot.ready(ctx))) return ""
+            val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด"
+            val msg = DailyBrief.build(day, Store(ctx).balance, r.mainTrend, planText(ctx), News.upcoming(ctx))
+            p.edit().putInt("brief_day", day).apply()
+            if (force) return msg
+            TgBot.send(ctx, msg)
+            return msg
+        }
+
         private fun arrow(v: Int) = when (v) { 1 -> "▲"; -1 -> "▼"; else -> "■" }
 
         /** One check: fetch candles, run the brain, notify new events. Returns status text. */
@@ -82,6 +106,8 @@ class SignalService : Service() {
             News.refresh(ctx)
             val r = Brain(st.cfg()).run(cs, c1, c2, Market.eur(tf, 1000))
             lastBrain = r
+            val lq = try { Liquidity.build(c1.ifEmpty { cs }) } catch (_: Exception) { null }
+            lastLiq = lq
             st.riskDyn = r.riskDyn
             val f = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -98,6 +124,9 @@ class SignalService : Service() {
                 "ท่าที่ใช้ตอนนี้: " + (if (r.active.isEmpty()) "—" else r.active.joinToString(" · ")),
                 "ท่าที่พัก (ผลแย่): " + (if (r.paused.isEmpty()) "—" else r.paused.joinToString(" · ")),
                 "สถานะ: ${r.guard}",
+                "เวลาเทรด: 08:00–00:00 น. " + (if (Session.open(System.currentTimeMillis())) "(อยู่ในเวลา ✅)" else "(นอกเวลา บอทไม่เข้าไม้ 😴)"),
+                "สภาพคล่อง: " + (lq?.let { l -> "บน " + (l.above()?.let { "%s %.2f".format(it.first, it.second) } ?: "—") +
+                    " · ล่าง " + (l.below()?.let { "%s %.2f".format(it.first, it.second) } ?: "—") } ?: "—"),
                 "เทรนด์หลัก ($h2): ${r.mainTrend.th}" + (if (r.mainExhausted) " · ⚠️ ยืดเกินไป (เปิดให้สวนได้ครึ่งขนาด)" else "") + "\n  " + r.mainWhy +
                     "\n  ผลย้อนหลัง: กันไม้สวนเทรนด์ ${r.trendBlocked} ครั้ง · อนุญาตสวนแบบยืดหยุ่น ${r.counterTrades} ไม้",
                 "",
@@ -128,6 +157,9 @@ class SignalService : Service() {
             for (e in r.events.filter { it.time == r.lastTime && it.time > st.lastEventTime }) {
                 st.addLog("[${e.module}] " + e.text)
                 if (notifyNew) notifyEvent(ctx, e)
+                if (notifyNew && e.kind == "SKIP")
+                    AutoTrader.review(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true, tp1 = e.tp1, sizeMult = 0.5),
+                        null, "สมอง ULTRA เจอท่า ${e.module} แต่ไม่เข้าเอง: ${e.text}")
                 if (notifyNew && e.kind == "ENTRY")
                     AutoTrader.request(ctx, TradeReq(e.side, e.price, e.sl, e.tp2, "ULTRA ${e.module}", true, tp1 = e.tp1, sizeMult = e.size))
                 if (e.kind == "EXIT") Forward.add(ctx, "ULTRA", e.r)
@@ -143,6 +175,7 @@ class SignalService : Service() {
                     ?: Intent(ctx, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val side = if (e.side == 1) "BUY" else "SELL"
+            if (e.kind == "SKIP") return
             if (e.kind == "TREND") {
                 val n = Notification.Builder(ctx, CH_SIG).setSmallIcon(android.R.drawable.stat_notify_more)
                     .setContentTitle("🔄 " + e.text).setContentText("บอทจะเทรดตามทิศใหม่ และจำกัดไม้สวนทาง").setAutoCancel(true).build()
@@ -227,6 +260,7 @@ class SignalService : Service() {
             try {
                 if (goldMarketOpen()) {
                     checkOnce(this, notifyNew = true)
+                    try { morningBrief(this, false) } catch (_: Exception) {}
                     try { TgBot.poll(this) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"

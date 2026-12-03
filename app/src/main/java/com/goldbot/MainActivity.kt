@@ -205,7 +205,7 @@ class MainActivity : Activity() {
         set.addView(text("ตั้งค่าขั้นสูง (ไม่ต้องแตะก็ได้)", 16f, ACC, bold = true))
         set.addView(text("ท่าเทรด", 13f, MUT))
         set.addView(choices(listOf("Auto" to "Auto", "ALL" to "ทุกท่า", "TREND" to "Trend", "RANGE" to "Range",
-            "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News", "ZONE" to "Zone ย่อ"), st.mode) { st.mode = it })
+            "BREAKOUT" to "Breakout", "POI" to "POI", "NEWS" to "News", "ZONE" to "Zone ย่อ", "SWEEP" to "ขึ้นไม่พ้นตบลง"), st.mode) { st.mode = it })
         set.addView(text("Auto = อ่านสภาพตลาดแล้วเลือกท่าเอง · ทุกท่า = เข้าบ่อยขึ้น เสี่ยงขึ้น", 12f, MUT))
         set.addView(text("ไทม์เฟรม", 13f, MUT))
         set.addView(choices(listOf("1m", "5m", "15m", "30m", "1h", "4h").map { it to it }, st.interval) { st.interval = it })

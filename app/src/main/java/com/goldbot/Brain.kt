@@ -203,7 +203,7 @@ object Ind {
 
 class Brain(private val c: BrainCfg) {
 
-    private val names = listOf("TREND", "RANGE", "BREAKOUT", "POI", "NEWS", "ZONE")
+    private val names = listOf("TREND", "RANGE", "BREAKOUT", "POI", "NEWS", "ZONE", "SWEEP")
 
     /** H1 market structure known at time t (a swing is confirmed 5 H1 bars after it forms). */
     private class HtfStruct(cs: List<Candle>) {
@@ -350,7 +350,7 @@ class Brain(private val c: BrainCfg) {
         var equity = c.balance; var peak = c.balance; var maxDD = 0.0
         var sN = 0; var sWin = 0; var sR = 0.0
         val mods = names.map { ModStat(it) }
-        val perf = List(6) { ArrayList<Double>() }
+        val perf = List(7) { ArrayList<Double>() }
         var dayR = 0.0; var dayKey = -1; var consec = 0; var coolUntil = -1
         val events = ArrayList<BrainEvent>()
         var lastResult = "—"
@@ -364,6 +364,9 @@ class Brain(private val c: BrainCfg) {
         // circuit breakers on equity: weekly −5%, total −15% from peak → halt, restart at half size
         var weekKey = -1; var weekStart = c.balance; var halted = false; var halfSize = false; var haltWeek = -1
 
+        // previous/today BKK-day high & low for the SWEEP module (levels formed before the current bar)
+        var dHi = Double.NaN; var dLo = Double.NaN; var pdh = Double.NaN; var pdl = Double.NaN; var liqDay = -1
+        var sweptH = Double.NaN; var sweptL = Double.NaN
         var regKind = "trans"; var regDir = 0; var t1 = 0; var t2 = 0; var t3 = 0
         var confL = 50.0; var confS = 50.0
         var dayStop = false; var cooling = false; var newsBlock = false; var inSess = true
@@ -376,6 +379,7 @@ class Brain(private val c: BrainCfg) {
         fun regimeOk(m: Int): Boolean = when (c.mode) {
             "Auto" -> when (m) {
                 5 -> regKind == "trend" || regKind == "trans"
+                6 -> regKind != "shock"
                 0 -> regKind == "trend"
                 1 -> regKind == "range"
                 2 -> regKind == "squeeze" || regKind == "trans" || regKind == "trend"
@@ -409,6 +413,9 @@ class Brain(private val c: BrainCfg) {
                 weekKey = wk; weekStart = equity
                 if (halted && wk != haltWeek) { halted = false; halfSize = true }
             }
+            if (dk != liqDay) { if (liqDay != -1) { pdh = dHi; pdl = dLo }; liqDay = dk; dHi = Double.NaN; dLo = Double.NaN }
+            val todayHiPrev = dHi; val todayLoPrev = dLo
+            dHi = if (dHi.isNaN()) h[i] else max(dHi, h[i]); dLo = if (dLo.isNaN()) l[i] else min(dLo, l[i])
             val h1Struct = hs.at(t)
             val hr = cal.get(Calendar.HOUR_OF_DAY)
             inSess = !c.useSess || (hr >= c.sessStartH && hr < c.sessEndH)
@@ -622,6 +629,41 @@ class Brain(private val c: BrainCfg) {
             if ((newsL || newsS) && allowed(4) && !inNews) {
                 cDir = if (newsL) 1 else -1; cMod = 4; cSL = clampSL(cl[i], (shH + shL) / 2, cDir); shBar = -1
             }
+            // ---- SWEEP: the user's style "ขึ้นไม่พ้นแล้วตบลง" — with the main trend down, price runs up into an old
+            // high (last swing high / previous-day high / today's earlier high), pokes at or through it and closes back
+            // below with a bearish rejection candle → SELL; mirror "ลงไม่พ้นแล้วเด้งขึ้น" in an up trend → BUY
+            if (cMod == -1 && !newsBlock && allowed(6)) {
+                val range = h[i] - l[i]
+                val upWick = h[i] - max(o[i], cl[i]); val dnWick = min(o[i], cl[i]) - l[i]
+                val downBias = mainNow.dir == -1 || (mainNow.dir == 0 && h1Struct == -1 && t2 != 1)
+                val upBias = mainNow.dir == 1 || (mainNow.dir == 0 && h1Struct == 1 && t2 != -1)
+                val lo12 = Ind.lowest(l, i, 12); val hi12 = Ind.highest(h, i, 12)
+                if (downBias && range > 0 && cl[i] < o[i] && upWick >= range * 0.35) {
+                    val lv = listOf(if (!phUsed) lastPH else Double.NaN, pdh, todayHiPrev).filter {
+                        !it.isNaN() && it != sweptH && h[i] >= it - a * 0.1 && h[i] <= it + a * 1.5 && cl[i] < it - a * 0.05 && lo12 <= it - a * 1.5
+                    }.maxOrNull()
+                    if (lv != null) {
+                        cDir = -1; cMod = 6; sweptH = lv
+                        cSL = clampSL(cl[i], max(h[i], lv) + a * 0.3, -1)
+                        val r0 = abs(cl[i] - cSL)
+                        cTP1 = cl[i] - r0
+                        val liq = listOf(if (!plUsed) lastPL else Double.NaN, pdl).filter { !it.isNaN() && cl[i] - it >= r0 * 1.5 }.maxOrNull()
+                        cTP2 = liq ?: (cl[i] - r0 * 2)
+                    }
+                } else if (upBias && range > 0 && cl[i] > o[i] && dnWick >= range * 0.35) {
+                    val lv = listOf(if (!plUsed) lastPL else Double.NaN, pdl, todayLoPrev).filter {
+                        !it.isNaN() && it != sweptL && l[i] <= it + a * 0.1 && l[i] >= it - a * 1.5 && cl[i] > it + a * 0.05 && hi12 >= it + a * 1.5
+                    }.minOrNull()
+                    if (lv != null) {
+                        cDir = 1; cMod = 6; sweptL = lv
+                        cSL = clampSL(cl[i], min(l[i], lv) - a * 0.3, 1)
+                        val r0 = abs(cl[i] - cSL)
+                        cTP1 = cl[i] + r0
+                        val liq = listOf(if (!phUsed) lastPH else Double.NaN, pdh).filter { !it.isNaN() && it - cl[i] >= r0 * 1.5 }.minOrNull()
+                        cTP2 = liq ?: (cl[i] + r0 * 2)
+                    }
+                }
+            }
             if (cMod == -1 && !newsBlock && allowed(3) && (poiLong || poiShort) && confOk(if (poiLong) 1 else -1)) {
                 cDir = if (poiLong) 1 else -1; cMod = 3
                 cSL = clampSL(cl[i], (if (cDir == 1) lo8 else hi8) - cDir * a * 0.2, cDir)
@@ -657,12 +699,13 @@ class Brain(private val c: BrainCfg) {
                 }
             }
             // a pullback naturally has short-term momentum against it, so ZONE is only vetoed by a strong opposite score
-            val vetoAt = if (cMod == 5) 0.5 else c.quantVeto
-            if (cMod != -1 && c.quantOn && quant.series[i] * cDir < -vetoAt) { cMod = -1; vetoed++ }
+            val candMod = cMod; val candDir = cDir; var skipWhy = ""
+            val vetoAt = if (cMod == 5 || cMod == 6) 0.5 else c.quantVeto
+            if (cMod != -1 && c.quantOn && quant.series[i] * cDir < -vetoAt) { cMod = -1; vetoed++; skipWhy = "Quant สวนทางแรง (%+.2f)".format(quant.series[i]) }
             // machine-learning veto (only once the model has proven itself out of sample)
-            if (cMod != -1 && c.quantOn && mlOk && cMod != 5) {
+            if (cMod != -1 && c.quantOn && mlOk && cMod != 5 && cMod != 6) {
                 val pSide = if (cDir == 1) quant.mlSeries[i] else 1 - quant.mlSeries[i]
-                if (pSide < 0.35) { cMod = -1; vetoed++ }
+                if (pSide < 0.35) { cMod = -1; vetoed++; skipWhy = "ML ให้โอกาสฝั่งนี้แค่ %.0f%%".format(pSide * 100) }
             }
             // ---- main-trend governor: trade with the main trend, flex only when it is weak or exhausted
             var size = 1.0
@@ -676,7 +719,7 @@ class Brain(private val c: BrainCfg) {
                     // normal trend: counter-trend when exhausted, or H1 structure already turned
                     else -> exhNow || h1Struct == cDir
                 }
-                if (!counterOk) { cMod = -1; trendBlocked++ }
+                if (!counterOk) { cMod = -1; trendBlocked++; skipWhy = "สวนเทรนด์หลัก (${mainNow.th}) ที่ยังไม่หมดแรง" }
                 else if (!withTrend) {
                     size = 0.5; counterTrades++
                     // counter-trend: quick target, no runner
@@ -684,6 +727,12 @@ class Brain(private val c: BrainCfg) {
                     cTP1 = cl[i] + cDir * r0 * 1.0; cTP2 = cTP1
                 }
                 else if (mainNow.dir == 0) size = 0.75
+            }
+            if (cMod == -1 && candMod != -1) {
+                val r0 = abs(cl[i] - cSL)
+                val s1 = if (cTP1.isNaN()) cl[i] + candDir * r0 * c.tp1R else cTP1
+                val s2 = if (cTP2.isNaN()) cl[i] + candDir * r0 * c.tp2R else cTP2
+                events.add(BrainEvent(t, "SKIP", candDir, names[candMod], cl[i], cSL, s1, s2, 0.0, 0.0, skipWhy, 0.5))
             }
             if (cMod != -1) {
                 val risk = abs(cl[i] - cSL)
@@ -711,7 +760,7 @@ class Brain(private val c: BrainCfg) {
             else -> "กำลังเปลี่ยนเฟส ⚖️"
         }
         mods.forEachIndexed { k, m -> m.paused = !perfOk(k) }
-        val active = (0..5).filter { allowed(it) && (it != 4 || c.newsMode == "TRADE") }.map { names[it] }
+        val active = (0..6).filter { allowed(it) && (it != 4 || c.newsMode == "TRADE") }.map { names[it] }
         val guard = when {
             halted -> "🛑 เบรกฉุกเฉิน: ขาดทุนเกิน 5%/สัปดาห์ หรือ 15% จากจุดสูงสุด — พักถึงสัปดาห์หน้า"
             dayStop -> "🛑 หยุดวันนี้ (ขาดทุนถึงลิมิต)"

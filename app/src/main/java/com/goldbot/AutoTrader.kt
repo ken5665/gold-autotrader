@@ -26,7 +26,9 @@ data class TradeReq(
     /** 0 = normal, 2 = runner leg of a split order (skips the one-position checks) */
     val leg: Int = 0, val lotOverride: Double = 0.0, val slDistOverride: Double = 0.0,
     /** 0.5 for counter-trend trades, 0.75 when the main trend is unclear */
-    val sizeMult: Double = 1.0
+    val sizeMult: Double = 1.0,
+    /** approved by the user with /take: skip the soft pre-trade checks (hard safety rules still apply) */
+    val approved: Boolean = false
 )
 
 /**
@@ -169,16 +171,106 @@ object AutoTrader {
         else 0.0 to "lot ขั้นต่ำ 0.01 จะเสีย ~$%.2f ถ้าโดน SL (เกิน %.0f%% ของพอร์ต $%.2f)".format(minLoss, MAX_MINLOT_LOSS * 100, st.balance)
     }
 
+    // ---------------------------------------------------------------- pre-trade checklist
+    private fun preChecks(ctx: Context, r: TradeReq): List<Check> {
+        val b = SignalService.lastBrain
+        val st = Store(ctx)
+        val (slD, tpD) = if (r.paxgPrices) abs(r.entry - r.sl) to abs(r.tp - r.entry)
+            else planStops(abs(r.entry - r.sl), abs(r.tp - r.entry)).let { it.first to it.second }
+        val news = (b?.newsBlock ?: false) || News.times(ctx).any { abs(it - System.currentTimeMillis()) < 30 * 60_000L }
+        val room = SignalService.lastLiq?.room(r.side) ?: Double.NaN
+        return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
+            b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
+            lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side), gate(ctx))
+    }
+
+    /**
+     * Sends an order the bot will not place by itself to the user's group with the full checklist,
+     * so the user can decide. If no hard safety rule fails, the user can type /take N to let the bot place it.
+     */
+    fun review(ctx: Context, r: TradeReq, checks: List<Check>?, why: String) {
+        val app = ctx.applicationContext
+        worker.execute {
+            val cs = try { checks ?: preChecks(app, r) } catch (_: Exception) { emptyList() }
+            val p = prefs(app)
+            val id = p.getInt("review_id", 0) % 99 + 1
+            val arr = org.json.JSONArray(p.getString("reviews", "[]"))
+            val o = org.json.JSONObject().put("id", id).put("t", System.currentTimeMillis()).put("side", r.side)
+                .put("entry", r.entry).put("sl", r.sl).put("tp", r.tp).put("tp1", if (r.tp1.isNaN()) -1.0 else r.tp1)
+                .put("src", r.source).put("paxg", r.paxgPrices).put("size", r.sizeMult)
+            val keep = org.json.JSONArray().put(o)
+            for (i in 0 until minOf(arr.length(), 4)) keep.put(arr.get(i))
+            p.edit().putInt("review_id", id).putString("reviews", keep.toString()).apply()
+            val off = if (r.paxgPrices) p.getFloat("broker_off", 0f).toDouble() else 0.0
+            val takeOk = cs.none { !it.ok && it.hard }
+            val side = if (r.side == 1) "🟢 BUY" else "🔴 SELL"
+            val msg = "🟡 ออเดอร์ให้คุณตัดสินใจ #$id
+$side ทองคำ · ${r.source}
+" +
+                "เข้า ~${fmt(r.entry + off)} · SL ${fmt(r.sl + off)} · TP ${fmt(r.tp + off)}" +
+                (if (!r.tp1.isNaN()) " (TP1 ${fmt(r.tp1 + off)})" else "") +
+                (if (r.paxgPrices && off == 0.0) "
+(ราคาอ้างอิง PAXG อาจต่างจากโบรกเล็กน้อย)" else "") +
+                "
+
+เหตุผลที่บอทไม่เข้าเอง: $why
+
+📋 เช็คลิสต์ก่อนเข้า
+" + PreTrade.text(cs) +
+                "
+
+ความเห็นบอท: " + PreTrade.verdict(cs) +
+                (if (takeOk) "
+
+👉 ถ้าเห็นด้วย พิมพ์ /take $id ภายใน 15 นาที ให้บอทเข้าแทน (หรือกดเองใน MT5)"
+                 else "
+
+⛔ ไม้นี้บอทกดให้ไม่ได้ (ติดกฎความปลอดภัย) — ถ้าจะเข้า ต้องกดเองใน MT5 และรับความเสี่ยงเอง")
+            log(app, "🟡 ส่งออเดอร์ #$id ให้คุณตัดสินใจ: $why")
+            TgBot.send(app, msg)
+        }
+    }
+
+    /** /take N from the group: place a reviewed order (soft checks skipped, hard rules still apply). */
+    fun take(ctx: Context, id: Int): String {
+        val arr = org.json.JSONArray(prefs(ctx).getString("reviews", "[]"))
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.getInt("id") != id) continue
+            if (System.currentTimeMillis() - o.getLong("t") > 15 * 60_000L) return "⌛ ออเดอร์ #$id เกิน 15 นาทีแล้ว ราคาเปลี่ยนไป ไม่เข้าให้"
+            val tp1 = o.getDouble("tp1")
+            request(ctx, TradeReq(o.getInt("side"), o.getDouble("entry"), o.getDouble("sl"), o.getDouble("tp"), o.getString("src"),
+                o.getBoolean("paxg"), tp1 = if (tp1 < 0) Double.NaN else tp1, sizeMult = o.getDouble("size"), approved = true))
+            return "👌 รับทราบ กำลังเข้าออเดอร์ #$id ให้ใน MT5 (ยังเช็คกฎความปลอดภัยของพอร์ตก่อนกดทุกครั้ง)"
+        }
+        return "ไม่พบออเดอร์ #$id"
+    }
+
     /** Queue an order. dryRun = fill everything but do not press BUY/SELL. */
     fun request(ctx: Context, r: TradeReq, dryRun: Boolean = false) {
         val app = ctx.applicationContext
-        if (!dryRun && !enabled(app)) return
-        if (!dryRun) {
+        if (!dryRun && !r.approved) {
             val src = source(app)
             val isTg = r.source.startsWith("TG")
             if (src == "TG" && !isTg || src == "ULTRA" && isTg) return
         }
         worker.execute {
+            // check everything before every order; anything the bot will not do alone goes to the user
+            if (!dryRun && r.leg != 2) {
+                val cs = try { preChecks(app, r) } catch (e: Exception) { emptyList() }
+                val hardBad = cs.filter { !it.ok && it.hard }
+                val softBad = cs.filter { !it.ok && !it.hard }
+                val why = when {
+                    hardBad.isNotEmpty() -> hardBad.joinToString(" · ") { it.name }
+                    !r.approved && !enabled(app) -> "ปิดการกดเทรดอัตโนมัติอยู่"
+                    !r.approved && softBad.isNotEmpty() -> softBad.joinToString(" · ") { it.name }
+                    else -> null
+                }
+                if (why != null) {
+                    if (r.approved) { TgBot.send(app, "⛔ เข้าออเดอร์ให้ไม่ได้: $why"); return@execute }
+                    review(app, r, cs, why); return@execute
+                }
+            }
             pendingRunner = null
             var msg = try { execute(app, r, dryRun) } catch (e: Exception) { "❌ ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}" }
             val run2 = pendingRunner
@@ -496,6 +588,7 @@ object AutoTrader {
             if (brokerPx == null) { back(); back(); return "❌ อ่านราคาจากโบรกไม่ได้ เลยแปลง SL/TP ไม่ได้ — ยกเลิก" }
             val off = brokerPx - r.entry
             sl += off; tp += off
+            prefs(ctx).edit().putFloat("broker_off", off.toFloat()).apply()
         }
         val dist = abs(px - sl)
         if ((r.side == 1 && !(sl < px && tp > px)) || (r.side == -1 && !(sl > px && tp < px))) {

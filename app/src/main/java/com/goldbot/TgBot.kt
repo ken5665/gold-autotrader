@@ -70,8 +70,10 @@ object TgBot {
             next = maxOf(next, u.getLong("update_id") + 1)
             val msg = u.optJSONObject("message") ?: continue
             if (msg.optJSONObject("chat")?.get("id")?.toString() != chatId(ctx)) continue
-            val cmd = msg.optString("text").trim().substringBefore('@').substringBefore(' ').lowercase()
-            val reply = handle(ctx, cmd) ?: continue
+            val text = msg.optString("text").trim()
+            val cmd = text.substringBefore('@').substringBefore(' ').lowercase()
+            val reply = (if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
+                else handle(ctx, cmd)) ?: continue
             send(ctx, reply)
         }
         if (next != off) p.edit().putLong("bot_offset", next).apply()
@@ -91,7 +93,9 @@ object TgBot {
                 " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
             "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/plan" -> "🗺️ แผนเทรดตอนนี้\n" + SignalService.planText(ctx)
+            "/brief" -> SignalService.morningBrief(ctx, true)
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

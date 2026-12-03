@@ -148,6 +148,8 @@ object TgEngine {
             save(ctx, a)
             val follow = st.tgMode == "ALL" || (st.tgMode == "AGREE" && agree)
             if (follow) AutoTrader.request(ctx, TradeReq(m.side, m.entry, m.sl, tp2, "TG ${m.tf}", false, tp1 = tp1))
+            else if (st.tgMode == "AGREE") AutoTrader.review(ctx, TradeReq(m.side, m.entry, m.sl, tp2, "TG ${m.tf}", false, tp1 = tp1),
+                null, "สมอง ULTRA ไม่เห็นด้วยกับสัญญาณกลุ่ม: $reason")
             o.put("follow", follow)
             save(ctx, a)
             val side = if (m.side == 1) "BUY" else "SELL"

@@ -1,0 +1,273 @@
+package com.goldbot
+
+import java.util.Calendar
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** Trading hours of the user: 08:00–00:00 Bangkok time. */
+object Session {
+    private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Bangkok")
+    fun cal(t: Long): Calendar = Calendar.getInstance(TZ).apply { timeInMillis = t }
+    fun hour(t: Long) = cal(t).get(Calendar.HOUR_OF_DAY)
+    fun open(t: Long) = hour(t) >= 8
+    fun dayKey(t: Long): Int { val c = cal(t); return c.get(Calendar.YEAR) * 10000 + (c.get(Calendar.MONTH) + 1) * 100 + c.get(Calendar.DAY_OF_MONTH) }
+}
+
+/** Liquidity levels traders watch: previous day/week high-low, today's range, Asia range, equal highs/lows, last swings. */
+data class LiqMap(
+    val price: Double, val atr: Double,
+    val pdh: Double, val pdl: Double, val todayH: Double, val todayL: Double,
+    val asiaH: Double, val asiaL: Double, val pwh: Double, val pwl: Double,
+    val eqHighs: List<Double>, val eqLows: List<Double>, val swingH: Double, val swingL: Double
+) {
+    /** (name, level, isHigh): buy-side liquidity sits at highs, sell-side liquidity at lows. */
+    fun levels(): List<Triple<String, Double, Boolean>> = (listOf(
+        Triple("High เมื่อวาน (PDH)", pdh, true), Triple("Low เมื่อวาน (PDL)", pdl, false),
+        Triple("High วันนี้", todayH, true), Triple("Low วันนี้", todayL, false),
+        Triple("High เอเชีย", asiaH, true), Triple("Low เอเชีย", asiaL, false),
+        Triple("High สัปดาห์ก่อน", pwh, true), Triple("Low สัปดาห์ก่อน", pwl, false),
+        Triple("High เก่า (สวิง)", swingH, true), Triple("Low เก่า (สวิง)", swingL, false)
+    ) + eqHighs.map { Triple("Equal highs (กองสต็อป)", it, true) } + eqLows.map { Triple("Equal lows (กองสต็อป)", it, false) })
+        .filter { !it.second.isNaN() }
+
+    /** nearest high above the price (buy-side liquidity) */
+    fun above(px: Double = price) = levels().filter { it.third && it.second > px }.minByOrNull { it.second }?.let { it.first to it.second }
+    /** nearest low below the price (sell-side liquidity) */
+    fun below(px: Double = price) = levels().filter { !it.third && it.second < px }.maxByOrNull { it.second }?.let { it.first to it.second }
+    /** Room to the next liquidity in the trade direction (price units). */
+    fun room(side: Int, px: Double = price): Double =
+        if (side == 1) above(px)?.let { it.second - px } ?: Double.NaN else below(px)?.let { px - it.second } ?: Double.NaN
+}
+
+object Liquidity {
+    fun build(cs: List<Candle>): LiqMap {
+        val n = cs.size
+        val atrArr = Ind.rma(Ind.tr(cs), 14)
+        val atr = atrArr.last().let { if (it.isNaN()) 1.0 else it }
+        val px = cs.last().c
+        val today = Session.dayKey(cs.last().t)
+        // previous trading day = the last day key before today that has bars
+        var prevDay = -1
+        for (i in n - 1 downTo 0) { val d = Session.dayKey(cs[i].t); if (d != today) { prevDay = d; break } }
+        var pdh = Double.NaN; var pdl = Double.NaN; var th = Double.NaN; var tl = Double.NaN
+        var ah = Double.NaN; var al = Double.NaN
+        val wkNow = week(cs.last().t)
+        var prevWk = -1
+        for (i in n - 1 downTo 0) { val w = week(cs[i].t); if (w != wkNow) { prevWk = w; break } }
+        var wh = Double.NaN; var wl = Double.NaN
+        for (c in cs) {
+            val d = Session.dayKey(c.t)
+            if (d == prevDay) { pdh = mx(pdh, c.h); pdl = mn(pdl, c.l) }
+            if (d == today) {
+                th = mx(th, c.h); tl = mn(tl, c.l)
+                val hr = Session.hour(c.t)
+                if (hr in 6..13) { ah = mx(ah, c.h); al = mn(al, c.l) }
+            }
+            if (week(c.t) == prevWk) { wh = mx(wh, c.h); wl = mn(wl, c.l) }
+        }
+        // swings and equal highs/lows that are still untouched since they formed
+        val (sw, _) = Zones.swings(cs, 5)
+        fun untouched(s: Swing): Boolean {
+            for (k in s.idx + 1 until n) if (if (s.high) cs[k].h > s.price else cs[k].l < s.price) return false
+            return true
+        }
+        val freshH = sw.filter { it.high && untouched(it) && it.idx > n - 300 }
+        val freshL = sw.filter { !it.high && untouched(it) && it.idx > n - 300 }
+        val swingH = freshH.filter { it.price > px }.minByOrNull { it.price }?.price ?: Double.NaN
+        val swingL = freshL.filter { it.price < px }.maxByOrNull { it.price }?.price ?: Double.NaN
+        fun equal(list: List<Swing>, high: Boolean): List<Double> {
+            val out = ArrayList<Double>()
+            for (a in list.indices) for (b in a + 1 until list.size)
+                if (abs(list[a].price - list[b].price) <= atr * 0.15 && abs(list[a].idx - list[b].idx) >= 4)
+                    out.add(if (high) max(list[a].price, list[b].price) else min(list[a].price, list[b].price))
+            return out.distinct().sorted().let { if (high) it.take(2) else it.takeLast(2) }
+        }
+        return LiqMap(px, atr, pdh, pdl, th, tl, ah, al, wh, wl, equal(freshH, true), equal(freshL, false), swingH, swingL)
+    }
+
+    private fun week(t: Long): Int { val c = Session.cal(t); c.firstDayOfWeek = Calendar.MONDAY; return c.get(Calendar.YEAR) * 100 + c.get(Calendar.WEEK_OF_YEAR) }
+    private fun mx(a: Double, b: Double) = if (a.isNaN()) b else max(a, b)
+    private fun mn(a: Double, b: Double) = if (a.isNaN()) b else min(a, b)
+}
+
+/** One item of the pre-trade checklist. hard = the bot must not trade even if the user approves. */
+data class Check(val name: String, val ok: Boolean, val hard: Boolean, val note: String)
+
+object PreTrade {
+    fun evaluate(
+        t: Long, side: Int, slDist: Double, tpDist: Double,
+        newsBlock: Boolean, mainDir: Int, mainExh: Boolean, sizeMult: Double,
+        room: Double, balance: Double, lotErr: String?, breaker: String?,
+        tradesToday: Int, opposite: Boolean, gate: String?
+    ): List<Check> {
+        val withTrend = mainDir == 0 || mainDir == side
+        return listOf(
+            Check("⏰ เวลาเทรด 08:00–00:00", Session.open(t), false, "ตอนนี้ %02d:%02d น.".format(Session.hour(t), Session.cal(t).get(Calendar.MINUTE))),
+            Check("📰 ไม่มีข่าวแรง/ตลาดช็อก", !newsBlock, false, if (newsBlock) "อยู่ในช่วงข่าวแรง USD หรือแท่งช็อก" else "ปลอดข่าว"),
+            Check("📈 ตามเทรนด์หลัก", withTrend || sizeMult < 1.0 || mainExh, false,
+                when { withTrend -> "ไปทางเดียวกับเทรนด์หลัก"; mainExh || sizeMult < 1.0 -> "สวนเทรนด์ แต่เทรนด์ยืดเกินไป (ไม้ครึ่งขนาด)"; else -> "สวนเทรนด์หลักที่ยังแข็งแรง" }),
+            Check("💧 มีที่ว่างก่อนชนแนวสภาพคล่อง", room.isNaN() || room >= slDist, false,
+                if (room.isNaN()) "ไม่มีแนวขวางใกล้ ๆ" else "ห่างแนวถัดไป %.0f จุด (SL %.0f จุด)".format(room * 100, slDist * 100)),
+            Check("🎯 กำไร:ขาดทุน ≥ 1.5", slDist > 0 && tpDist >= slDist * 1.5, false, "RR 1:%.1f".format(if (slDist > 0) tpDist / slDist else 0.0)),
+            Check("💰 พอร์ตรับความเสี่ยงไหว", balance > 0 && lotErr == null, true, lotErr ?: "พอร์ต $%.2f".format(balance)),
+            Check("🛡️ ไม่ติดเบรกขาดทุน", breaker == null, true, breaker ?: "วัน/สัปดาห์ยังไม่ถึงลิมิต"),
+            Check("🔢 ไม่เกิน 3 ไม้/วัน", tradesToday < 3, true, "วันนี้เข้าไปแล้ว $tradesToday ไม้"),
+            Check("↔️ ไม่เปิดสวนไม้ก่อนหน้า", !opposite, true, if (opposite) "ไม้ล่าสุดเป็นฝั่งตรงข้ามภายใน 6 ชม." else "โอเค"),
+            Check("🔒 ปลดล็อกเงินจริงแล้ว", gate == null, true, gate ?: "ผ่าน")
+        )
+    }
+
+    fun verdict(cs: List<Check>): String {
+        val bad = cs.filter { !it.ok }
+        return when {
+            bad.isEmpty() -> "✅ ผ่านครบ — เข้าได้"
+            bad.any { it.hard && !it.name.startsWith("🔒") } -> "❌ ไม่ควรเข้า (ผิดกฎความปลอดภัยของพอร์ต)"
+            bad.any { it.name.startsWith("📰") || it.name.startsWith("📈") } -> "⚠️ ไม่แนะนำ — เสี่ยงสูง"
+            bad.size == 1 && bad.all { it.name.startsWith("🔒") } -> "👍 ไม้นี้ดี แต่บอทยังไม่ได้รับสิทธิ์เงินจริง — เข้าเองได้ถ้าเห็นด้วย"
+            else -> "🤔 พอเข้าได้ถ้ามั่นใจ (ลดขนาดลง)"
+        }
+    }
+
+    fun text(cs: List<Check>) = cs.joinToString("\n") { (if (it.ok) "✅ " else if (it.hard) "⛔ " else "❌ ") + it.name + " — " + it.note }
+}
+
+/** Morning plan in the user's style: "ขึ้นไม่พ้นแล้วตบลง" at old highs (and "ลงไม่พ้นแล้วเด้งขึ้น" at old lows). */
+object TradePlan {
+    fun text(lq: LiqMap, main: MainTrend, mainWhy: String, off: Double): String {
+        fun p(v: Double) = if (v.isNaN()) "—" else "%.2f".format(v + off)
+        val sb = StringBuilder()
+        sb.append("💧 แนวสภาพคล่อง (ราคาโบรกโดยประมาณ)\n")
+        sb.append("High เมื่อวาน ${p(lq.pdh)} · Low เมื่อวาน ${p(lq.pdl)}\n")
+        sb.append("วันนี้ ${p(lq.todayL)} – ${p(lq.todayH)} · เอเชีย ${p(lq.asiaL)} – ${p(lq.asiaH)}\n")
+        sb.append("สัปดาห์ก่อน ${p(lq.pwl)} – ${p(lq.pwh)}\n")
+        if (lq.eqHighs.isNotEmpty()) sb.append("Equal highs (กองสต็อปด้านบน): ${lq.eqHighs.joinToString(", ") { p(it) }}\n")
+        if (lq.eqLows.isNotEmpty()) sb.append("Equal lows (กองสต็อปด้านล่าง): ${lq.eqLows.joinToString(", ") { p(it) }}\n")
+        sb.append("ราคาตอนนี้ ~${p(lq.price)}\n\n")
+        sb.append("📈 เทรนด์หลัก: ${main.th}\n$mainWhy\n\n🗺️ แผนวันนี้\n")
+        val up = lq.above(); val dn = lq.below()
+        val up2 = up?.let { lq.above(it.second + 0.01) }
+        val dn2 = dn?.let { lq.below(it.second - 0.01) }
+        val buf = lq.atr * 0.3
+        when {
+            main.dir < 0 -> {
+                sb.append("ฝั่งหลัก SELL — ท่า \"ขึ้นไม่พ้นแล้วตบลง\"\n")
+                if (up != null) sb.append("• รอราคาขึ้นไปแตะ ${up.first} ${p(up.second)}\n• ถ้าไส้ทะลุแต่ปิดแท่งกลับต่ำกว่าแนว + แท่งแดงไส้บนยาว → SELL\n" +
+                    "• SL เหนือไส้ ~${p(up.second + buf)}+ (บอทคำนวณขั้นต่ำ 600 จุด)\n")
+                if (dn != null) sb.append("• เป้า 1: ${dn.first} ${p(dn.second)}" + (dn2?.let { " · เป้า 2: ${it.first} ${p(it.second)}" } ?: "") + "\n")
+                if (up != null) sb.append("• ยกเลิกแผน: ปิดแท่ง H1 เหนือ ${p(up2?.second ?: (up.second + lq.atr * 2))} = ขึ้นพ้นแล้ว ไม่ SELL\n")
+            }
+            main.dir > 0 -> {
+                sb.append("ฝั่งหลัก BUY — ท่า \"ลงไม่พ้นแล้วเด้งขึ้น\"\n")
+                if (dn != null) sb.append("• รอราคาลงไปแตะ ${dn.first} ${p(dn.second)}\n• ถ้าไส้ทะลุแต่ปิดแท่งกลับเหนือแนว + แท่งเขียวไส้ล่างยาว → BUY\n" +
+                    "• SL ใต้ไส้ ~${p(dn.second - buf)}- (บอทคำนวณขั้นต่ำ 600 จุด)\n")
+                if (up != null) sb.append("• เป้า 1: ${up.first} ${p(up.second)}" + (up2?.let { " · เป้า 2: ${it.first} ${p(it.second)}" } ?: "") + "\n")
+                if (dn != null) sb.append("• ยกเลิกแผน: ปิดแท่ง H1 ใต้ ${p(dn2?.second ?: (dn.second - lq.atr * 2))} = ลงพ้นแล้ว ไม่ BUY\n")
+            }
+            else -> {
+                sb.append("เทรนด์หลักยังไม่ชัด — เล่นสองขอบ ไม่เทรดกลางกรอบ ใช้ไม้ 75%\n")
+                if (up != null) sb.append("• ขอบบน ${up.first} ${p(up.second)}: ขึ้นไม่พ้น → SELL\n")
+                if (dn != null) sb.append("• ขอบล่าง ${dn.first} ${p(dn.second)}: ลงไม่พ้น → BUY\n")
+            }
+        }
+        if (off == 0.0) sb.append("\n(ราคาอ้างอิงจาก PAXG — จะปรับเป็นราคาโบรกอัตโนมัติหลังบอทเปิดหน้าออเดอร์ครั้งแรก)")
+        return sb.toString()
+    }
+}
+
+/** Morning message: quote, playful fortune, lucky number, daily goals. Seeded by date → same all day. */
+object DailyBrief {
+    private val quotes = listOf(
+        "ตลาดไม่ได้ให้รางวัลคนที่เทรดเยอะ แต่ให้รางวัลคนที่รอเป็น",
+        "วันนี้ไม่ต้องชนะทุกไม้ ขอแค่ทำตามแผนทุกไม้",
+        "เงินทุนคือกระสุน อย่ายิงทิ้งเพราะอารมณ์",
+        "ขาดทุนเล็ก ๆ คือค่าเรียน ขาดทุนใหญ่คือค่าดื้อ",
+        "ความสม่ำเสมอเล็ก ๆ ทุกวัน ชนะความโชคดีครั้งใหญ่ครั้งเดียว",
+        "ใจนิ่งก่อน มือถึงกดได้",
+        "เป้าหมายวันนี้คือดีกว่าเมื่อวานนิดเดียวก็พอ",
+        "ไม่มีไม้ไหนสำคัญจนต้องเสี่ยงทั้งพอร์ต",
+        "แผนที่ดีทำให้ตัดสินใจง่าย ใจที่ดีทำให้ทำตามแผนได้",
+        "หยุดเมื่อถึงเป้า ก็เป็นชัยชนะแบบหนึ่ง",
+        "ราคาไม่ได้รู้ว่าเราซื้อที่เท่าไหร่ อย่าเอาใจไปผูกกับมัน",
+        "พักได้ แต่อย่าเลิก",
+        "คนที่อยู่รอดนานที่สุดในตลาด คือคนที่เคารพความเสี่ยงที่สุด",
+        "ทุกเช้าคือหน้ากระดาษใหม่ เขียนให้สวยกว่าเมื่อวาน",
+        "รอแท่งยืนยัน ดีกว่ารีบแล้วมานั่งเสียใจ",
+        "ความอดทนคืออินดิเคเตอร์ที่แม่นที่สุด",
+        "ดูแลร่างกายให้ดี สมองถึงจะเทรดได้ดี",
+        "ไม่มีสัญญาณ ก็คือสัญญาณให้รอ",
+        "กำไรเล็ก ๆ ที่เก็บได้จริง ดีกว่ากำไรใหญ่ในจินตนาการ",
+        "วันนี้ขอบคุณตัวเองที่ยังพยายามอยู่",
+        "เทรนด์คือเพื่อน จนกว่ามันจะขึ้นไม่พ้น",
+        "ยิ้มให้ความผิดพลาด แล้วจดไว้ไม่ให้ซ้ำ",
+        "ความมั่นใจมาจากการเตรียมตัว ไม่ใช่จากการเดา",
+        "เงินที่ไม่เสีย ก็คือเงินที่ได้",
+        "ทำวันนี้ให้ดีที่สุด แล้วปล่อยผลลัพธ์ให้เป็นไปตามสถิติ",
+        "ใจเย็นในวันที่ตลาดร้อน คือความได้เปรียบ",
+        "คนเก่งไม่ใช่คนไม่เคยแพ้ แต่คือคนที่แพ้แล้วยังยืนได้",
+        "ชีวิตก็เหมือนกราฟ มีย่อมีพัก แต่ภาพใหญ่ยังไปข้างหน้า",
+        "ความสุขไม่ได้อยู่แค่ในพอร์ต อย่าลืมคนข้างตัว",
+        "เริ่มเช้านี้ด้วยลมหายใจลึก ๆ สามครั้ง แล้วไปลุยกัน"
+    )
+    private val fortunes = listOf(
+        "การงาน: มีเรื่องให้ตัดสินใจ ใช้เหตุผลนำอารมณ์แล้วจะออกมาดี",
+        "การเงิน: เงินเข้าแบบไม่คาดฝัน แต่ระวังรายจ่ายจุกจิกช่วงบ่าย",
+        "ความรัก: คนใกล้ตัวอยากได้เวลาจากคุณ ส่งข้อความหาสักนิดจะชื่นใจ",
+        "สุขภาพ: ร่างกายขอพัก ดื่มน้ำเยอะ ๆ นอนให้พอ",
+        "โชคลาภ: มีผู้ใหญ่ให้คำแนะนำดี ๆ ฟังให้จบก่อนตัดสินใจ",
+        "การงาน: ความขยันเมื่อวานเริ่มเห็นผล ทำต่อไปอย่าหยุด",
+        "การเงิน: วันนี้เหมาะกับการเก็บมากกว่าการใช้",
+        "ความรัก: พูดน้อยฟังมาก วันนี้คำพูดดี ๆ มีพลังกว่าปกติ",
+        "เดินทาง: ออกจากบ้านเผื่อเวลา จะเจอเรื่องดีระหว่างทาง",
+        "มิตรภาพ: เพื่อนเก่าอาจติดต่อมา มีข่าวดีมาฝาก",
+        "ภาพรวม: ช่วงเช้าเรียบ ๆ บ่ายเริ่มมีโอกาสดี อย่ารีบ",
+        "ภาพรวม: วันนี้ความใจเย็นจะพาคุณไปไกลกว่าความเร็ว",
+        "การเงิน: มีโอกาสเข้ามา แต่อันที่ดีจริงจะไม่เร่งให้ตัดสินใจ",
+        "สุขภาพ: ออกไปเดินรับแดดเช้าสัก 10 นาที พลังจะกลับมาเต็ม",
+        "ความรัก: ความใส่ใจเล็ก ๆ จะได้ใจคนสำคัญมากกว่าของขวัญชิ้นใหญ่"
+    )
+    private val numMeaning = mapOf(
+        0 to "การเริ่มต้นใหม่ ศักยภาพไม่จำกัด", 1 to "ผู้นำ ความกล้า ลงมือก่อนได้เปรียบ",
+        2 to "ความร่วมมือ ความสมดุล คนรอบตัวช่วยเสริม", 3 to "ความคิดสร้างสรรค์ การสื่อสาร ความสนุก",
+        4 to "ความมั่นคง วินัย ค่อย ๆ สร้างอย่างแข็งแรง", 5 to "การเปลี่ยนแปลง โอกาสใหม่ ความคล่องตัว",
+        6 to "ความรัก ครอบครัว ความรับผิดชอบที่ให้ผลดี", 7 to "ปัญญา สมาธิ การวิเคราะห์ลึก",
+        8 to "ความสำเร็จ เงินทอง อำนาจในการตัดสินใจ", 9 to "ความสมบูรณ์ ความเมตตา ปิดงานเก่าให้จบสวย"
+    )
+    private val lifeGoals = listOf(
+        "ดื่มน้ำให้ครบ 8 แก้ว", "เดินหรือยืดเส้น 15 นาที", "ส่งข้อความขอบคุณใครสักคน",
+        "อ่านหนังสือ 10 หน้า", "นอนก่อนเที่ยงคืน", "จดสิ่งดี ๆ วันนี้ 3 อย่าง",
+        "กินข้าวให้ตรงเวลา", "เก็บโต๊ะ/ห้องให้เรียบร้อย 10 นาที", "พักสายตาจากจอทุกชั่วโมง",
+        "โทรหาครอบครัวสักสาย", "ไม่เปิดกราฟระหว่างกินข้าว", "ออกกำลังกายเบา ๆ 20 นาที"
+    )
+
+    fun luckyNumber(day: Int): Int = (Math.floorMod(day.toLong() * 2654435761L, 100L)).toInt()
+
+    fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String): String {
+        val rnd = java.util.Random(day.toLong() * 31 + 7)
+        val q = quotes[rnd.nextInt(quotes.size)]
+        val f1 = fortunes[rnd.nextInt(fortunes.size)]
+        var f2 = fortunes[rnd.nextInt(fortunes.size)]
+        if (f2 == f1) f2 = fortunes[(fortunes.indexOf(f1) + 1) % fortunes.size]
+        val num = luckyNumber(day)
+        val root = if (num == 0) 0 else ((num - 1) % 9) + 1
+        val g = lifeGoals[rnd.nextInt(lifeGoals.size)]
+        val target = balance * 0.01
+        val maxLoss = balance * 0.02
+        val d = day % 100; val m = (day / 100) % 100; val y = day / 10000
+        return buildString {
+            append("☀️ อรุณสวัสดิ์ ${"%02d/%02d/%d".format(d, m, y + 543)}\n\n")
+            append("💬 คำคมวันนี้\n“$q”\n\n")
+            append("🔮 ดวงวันนี้ (เพื่อความบันเทิง ไม่ใช่สัญญาณเทรด)\n• $f1\n• $f2\n\n")
+            append("🎲 เลขประจำวัน: ${"%02d".format(num)}\n")
+            append("ความหมาย: ${numMeaning[num / 10]} + ${numMeaning[num % 10]}\nพลังรวม ($root): ${numMeaning[root]}\n\n")
+            append("🎯 เป้าหมายวันนี้\n")
+            append("• เทรด: เป้ากำไร +$%.2f (1%%) · หยุดถ้าขาดทุนถึง −$%.2f (2%%) · ไม่เกิน 3 ไม้\n".format(target, maxLoss))
+            append("• วินัย: เข้าเฉพาะไม้ที่ผ่านเช็คลิสต์ครบ ถึงเป้าแล้วพัก\n")
+            append("• ชีวิต: $g\n\n")
+            append("🔍 เช็คก่อนเทรด\n• พอร์ต: $%.2f\n• เทรนด์หลัก: ${main.th}\n• ข่าวแรง USD: $news\n• เวลาเทรด: 08:00–00:00\n\n".format(balance))
+            append(plan)
+            append("\n\n💪 สู้ ๆ นะครับ วันนี้เป็นวันที่ดีของคุณ ✨")
+        }
+    }
+}
