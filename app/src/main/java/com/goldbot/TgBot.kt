@@ -72,6 +72,19 @@ object TgBot {
             if (msg.optJSONObject("chat")?.get("id")?.toString() != chatId(ctx)) continue
             val text = msg.optString("text").trim()
             val cmd = text.substringBefore('@').substringBefore(' ').lowercase()
+            // expert brain: /ask, /ai, a reply to one of the bot's messages, or a message starting with "บอท"
+            val replyToBot = msg.optJSONObject("reply_to_message")?.optJSONObject("from")?.optBoolean("is_bot") == true
+            if (cmd == "/ask" || cmd == "/ai" || (replyToBot && !text.startsWith("/")) || text.startsWith("บอท")) {
+                val q = if (cmd == "/ask" || cmd == "/ai") text.substringAfter(' ', "") else text.removePrefix("บอท").trim()
+                val quoted = if (replyToBot) msg.optJSONObject("reply_to_message")?.optString("text")?.take(1500) ?: "" else ""
+                Thread {
+                    try { call(token(ctx), "sendChatAction", "chat_id=" + enc(chatId(ctx)) + "&action=typing") } catch (_: Exception) {}
+                    val full = if (quoted.isNotEmpty()) "$q\n\n(ผู้ใช้ตอบกลับข้อความนี้ของบอท: \"$quoted\")" else q
+                    sendOk(ctx, AiBrain.ask(ctx, full))
+                }.start()
+                continue
+            }
+            if (cmd == "/ai_reset") { AiBrain.clearHistory(ctx); send(ctx, "🧠 ล้างความจำบทสนทนาแล้ว"); continue }
             val reply = (if (cmd == "/calc") MoneyCalc.command(text.substringAfter(' ', ""), Store(ctx).contract)
                 else if (cmd == "/target") target(ctx, text.substringAfter(' ', "").trim())
                 else if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
@@ -107,7 +120,7 @@ object TgBot {
             "/plan" -> "🗺️ แผนเทรดตอนนี้\n" + SignalService.planText(ctx)
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

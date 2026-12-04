@@ -87,7 +87,7 @@ object AutoTrader {
         prefs(ctx).edit().putString("auto_log", "$t $s\n$old").apply()
     }
 
-    private fun tradesToday(ctx: Context): Int {
+    fun tradesToday(ctx: Context): Int {
         val p = prefs(ctx)
         val today = Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
         if (p.getInt("auto_day", -1) != today) p.edit().putInt("auto_day", today).putInt("auto_cnt", 0).apply()

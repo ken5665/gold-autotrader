@@ -137,6 +137,30 @@ class MainActivity : Activity() {
         })
         root.addView(rep)
 
+        // ---- expert brain: free questions answered by Claude with the bot's data + live web search
+        val ai = card()
+        ai.addView(text("🧠 สมองผู้เชี่ยวชาญ (คุยได้ทุกเรื่องเกี่ยวกับทอง)", 16f, ACC, bold = true))
+        ai.addView(text("ถามในกลุ่ม Telegram: /ask คำถาม · หรือกดตอบกลับ (Reply) ข้อความของบอท · หรือพิมพ์ในช่องด้านล่าง\n" +
+                "ต้องมี Claude API key (สมัครที่ console.anthropic.com → API Keys) ถ้าไม่ใส่ บอทจะตอบจากสมองตัวเองแทน", 12f, MUT))
+        val aiKey = EditText(this).apply {
+            setText(AiBrain.key(this@MainActivity)); setTextColor(TXT); hint = "Claude API key (sk-ant-...)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        ai.addView(aiKey)
+        ai.addView(choices(AiBrain.MODELS, AiBrain.model(this)) { AiBrain.setModel(this, it) })
+        val aiQ = EditText(this).apply { setTextColor(TXT); hint = "ถามอะไรก็ได้ เช่น คืนนี้ทองจะไปทางไหน"; setHintTextColor(MUT) }
+        ai.addView(aiQ)
+        val aiOut = text("", 13f, TXT)
+        ai.addView(button("ถามสมองผู้เชี่ยวชาญ") {
+            AiBrain.setKey(this, aiKey.text.toString())
+            aiOut.text = "🧠 กำลังวิเคราะห์ (อาจใช้ 10–40 วินาที ถ้าต้องค้นข่าว)…"
+            val q = aiQ.text.toString()
+            Thread { val a = AiBrain.ask(applicationContext, q); runOnUiThread { aiOut.text = a } }.start()
+        })
+        ai.addView(button("ล้างความจำบทสนทนา") { AiBrain.clearHistory(this); toast("ล้างแล้ว") })
+        ai.addView(aiOut)
+        root.addView(ai)
+
         // ---- auto trade in MT5
         val at = card()
         at.addView(text("🤖 เทรดอัตโนมัติใน MT5", 16f, ACC, bold = true))
