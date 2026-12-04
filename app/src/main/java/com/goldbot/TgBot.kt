@@ -106,7 +106,8 @@ object TgBot {
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
             "/plan" -> "🗺️ แผนเทรดตอนนี้\n" + SignalService.planText(ctx)
             "/brief" -> SignalService.morningBrief(ctx, true)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/news" -> SignalService.newsText(ctx)
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

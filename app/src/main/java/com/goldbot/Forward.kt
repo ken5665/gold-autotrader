@@ -41,7 +41,7 @@ object News {
 
     fun refresh(ctx: Context) {
         val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - p.getLong("news_at", 0) < 6 * 3600_000L) return
+        if (System.currentTimeMillis() - p.getLong("news_at2", 0) < 6 * 3600_000L) return
         try {
             val arr = JSONArray(URL(FEED).readText())
             val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
@@ -50,12 +50,19 @@ object News {
                 val o = arr.getJSONObject(i)
                 if (o.optString("impact") != "High" || o.optString("country") != "USD") continue
                 val t = try { f.parse(o.getString("date"))?.time } catch (_: Exception) { null } ?: continue
-                out.put(JSONObject().put("t", t).put("title", o.optString("title")))
+                out.put(JSONObject().put("t", t).put("title", o.optString("title"))
+                    .put("forecast", o.optString("forecast")).put("previous", o.optString("previous")))
             }
-            p.edit().putString("news_auto", out.toString()).putLong("news_at", System.currentTimeMillis()).apply()
+            p.edit().putString("news_auto", out.toString()).putLong("news_at2", System.currentTimeMillis()).apply()
         } catch (_: Exception) {
             // keep the previous list; try again next cycle
         }
+    }
+
+    fun events(ctx: Context): List<NewsEvent> {
+        val a = JSONArray(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getString("news_auto", "[]"))
+        return (0 until a.length()).map { a.getJSONObject(it) }
+            .map { NewsEvent(it.getLong("t"), it.optString("title"), it.optString("forecast"), it.optString("previous")) }
     }
 
     fun times(ctx: Context): List<Long> {

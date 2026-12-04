@@ -78,6 +78,55 @@ class SignalService : Service() {
             return TradePlan.text(lq, r.mainTrend, r.mainWhy, off)
         }
 
+        /** Chart analysis summary for the morning message. */
+        fun chartText(ctx: Context, r: BrainResult): String {
+            val tf = Store(ctx).interval
+            val (h1, h2) = Market.higher(tf)
+            val q = r.quant
+            return listOf(
+                "สภาพตลาด: ${r.regimeTxt}",
+                "เทรนด์: $tf${arrow(r.t1)} · $h1${arrow(r.t2)} · $h2${arrow(r.t3)}",
+                "เทรนด์หลัก: ${r.mainTrend.th}" + (if (r.mainExhausted) " (ยืดเกินไป ระวังพักตัว)" else ""),
+                "ความมั่นใจ: BUY %.0f / SELL %.0f".format(r.confL, r.confS),
+                q?.let { "Quant: %+.2f · ML โอกาสขึ้น %.0f%%".format(it.score, it.mlProb * 100) } ?: "Quant: —",
+                "โซน: " + (r.map?.zones?.takeLast(3)?.joinToString(" · ") { (if (it.demand) "ดีมานด์ " else "ซัพพลาย ") + "%.1f–%.1f".format(it.bot, it.top) } ?: "—"),
+                "ท่าที่ใช้วันนี้: " + (if (r.active.isEmpty()) "—" else r.active.joinToString(" · "))
+            ).joinToString("\n")
+        }
+
+        /** 30 min before each high-impact USD release: analysis; 15 min after: price reaction. Each sent once. */
+        fun newsWatch(ctx: Context) {
+            if (!TgBot.ready(ctx)) return
+            val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
+            val sent = p.getString("news_sent", "")!!.split(",").filter { it.isNotEmpty() }.toMutableList()
+            val now = System.currentTimeMillis()
+            val off = p.getFloat("broker_off", 0f).toDouble()
+            val r = lastBrain ?: return
+            for (e in News.events(ctx)) {
+                val kPre = "pre${e.t}"; val kPost = "post${e.t}"
+                if (e.t - now in 1..31 * 60_000L && kPre !in sent) {
+                    TgBot.send(ctx, NewsBrain.pre(e, r.mainTrend, lastLiq, off, r.pos != null)); sent.add(kPre)
+                }
+                if (now - e.t in 15 * 60_000L..60 * 60_000L && kPost !in sent) {
+                    val cs = try { Market.candles("1m", 120) } catch (_: Exception) { emptyList() }
+                    if (cs.isNotEmpty()) { TgBot.send(ctx, NewsBrain.post(e, cs, r.mainTrend, lastLiq, off)); sent.add(kPost) }
+                }
+            }
+            p.edit().putString("news_sent", sent.takeLast(40).joinToString(",")).apply()
+        }
+
+        /** /news: today's list plus the analysis of the next release. */
+        fun newsText(ctx: Context): String {
+            val now = System.currentTimeMillis()
+            val ev = News.events(ctx)
+            val next = ev.filter { it.t > now }.minByOrNull { it.t }
+            val off = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getFloat("broker_off", 0f).toDouble()
+            val r = lastBrain
+            return "📰 ข่าววันนี้\n" + NewsBrain.today(ev, now) +
+                (if (next != null && r != null) "\n\n— ข่าวถัดไป —\n" + NewsBrain.pre(next, r.mainTrend, lastLiq, off, r.pos != null)
+                    .replaceFirst("อีก 30 นาที ข่าวแรง USD", "ข่าวแรง USD ถัดไป") else "")
+        }
+
         /** Morning message after 08:00 Bangkok, once per day (force = send now). */
         fun morningBrief(ctx: Context, force: Boolean): String {
             val now = System.currentTimeMillis()
@@ -85,7 +134,8 @@ class SignalService : Service() {
             val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
             if (!force && (!Session.open(now) || p.getInt("brief_day", -1) == day || !TgBot.ready(ctx))) return ""
             val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด"
-            val msg = Store(ctx).let { s -> DailyBrief.build(day, s.balance, r.mainTrend, planText(ctx), News.upcoming(ctx), s.targetUsd()) }
+            val msg = Store(ctx).let { s -> DailyBrief.build(day, s.balance, r.mainTrend, planText(ctx), News.upcoming(ctx), s.targetUsd(),
+                chartText(ctx, r), NewsBrain.today(News.events(ctx), now)) }
             p.edit().putInt("brief_day", day).apply()
             if (force) return msg
             TgBot.send(ctx, msg)
@@ -261,6 +311,7 @@ class SignalService : Service() {
                 if (goldMarketOpen()) {
                     checkOnce(this, notifyNew = true)
                     try { morningBrief(this, false) } catch (_: Exception) {}
+                    try { newsWatch(this) } catch (_: Exception) {}
                     try { TgBot.poll(this) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"

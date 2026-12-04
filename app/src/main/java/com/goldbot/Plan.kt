@@ -258,7 +258,8 @@ object DailyBrief {
 
     fun luckyNumber(day: Int): Int = (Math.floorMod(day.toLong() * 2654435761L, 100L)).toInt()
 
-    fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String, goal: Double = 0.0): String {
+    fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String, goal: Double = 0.0,
+              chart: String = "", newsToday: String = ""): String {
         val rnd = java.util.Random(day.toLong() * 31 + 7)
         val q = quotes[rnd.nextInt(quotes.size)]
         val f1 = fortunes[rnd.nextInt(fortunes.size)]
@@ -282,6 +283,8 @@ object DailyBrief {
             append("• วินัย: เข้าเฉพาะไม้ที่ผ่านเช็คลิสต์ครบ ถึงเป้าแล้วพัก\n")
             append("• ชีวิต: $g\n\n")
             append("🔍 เช็คก่อนเทรด\n• พอร์ต: $%.2f\n• เทรนด์หลัก: ${main.th}\n• ข่าวแรง USD: $news\n• เวลาเทรด: 08:00–00:00\n\n".format(balance))
+            if (chart.isNotBlank()) append("📈 วิเคราะห์กราฟ 08:00\n$chart\n\n")
+            if (newsToday.isNotBlank()) append("📰 ข่าววันนี้ (บอทจะวิเคราะห์ละเอียดก่อนข่าว 30 นาที)\n$newsToday\n\n")
             append(plan)
             append("\n\n💪 สู้ ๆ นะครับ วันนี้เป็นวันที่ดีของคุณ ✨")
         }
@@ -334,5 +337,143 @@ object MoneyCalc {
         return if (pts != null && pts > 0)
             "🧮 %.2f lot × %,.0f จุด = %s\n(ราคาทองวิ่ง %.2f ดอลลาร์)".format(lot, pts, m(usd(pts, lot, contract)), pts * 0.01)
         else ladder(lot, contract) + "\n\nพิมพ์ /calc 0.02 500 = 0.02 lot ได้/เสีย 500 จุด เป็นเงินเท่าไหร่"
+    }
+}
+
+/** One high-impact USD calendar event. */
+data class NewsEvent(val t: Long, val title: String, val forecast: String, val previous: String)
+
+/**
+ * "สมองวิเคราะห์ข่าว": what the release is, what the market expects, how gold usually reacts,
+ * and — after the release — how price actually reacted (the free calendar has no actual figures,
+ * so the reaction of price is the verdict).
+ */
+object NewsBrain {
+    /** thaiName, what it measures, +1 = a higher number is good for USD (bad for gold), -1 = the reverse, 0 = tone-based */
+    data class Info(val th: String, val what: String, val usdUp: Int)
+
+    fun info(title: String): Info {
+        val t = title.lowercase()
+        return when {
+            "non-farm" in t || "nonfarm" in t || "nfp" in t -> Info("ตัวเลขจ้างงานนอกภาคเกษตร (NFP)", "จำนวนงานใหม่ในสหรัฐฯ — ข่าวแรงที่สุดของเดือน", 1)
+            "unemployment rate" in t -> Info("อัตราว่างงาน", "สัดส่วนคนตกงาน", -1)
+            "unemployment claims" in t || "jobless" in t -> Info("ผู้ขอรับสวัสดิการว่างงานรายสัปดาห์", "คนตกงานใหม่", -1)
+            "adp" in t -> Info("จ้างงานภาคเอกชน ADP", "งานใหม่ภาคเอกชน (ตัวบอกล่วงหน้า NFP)", 1)
+            "jolts" in t || "job openings" in t -> Info("ตำแหน่งงานว่าง JOLTS", "ความต้องการแรงงาน", 1)
+            "average hourly" in t || "earnings" in t -> Info("ค่าจ้างเฉลี่ยรายชั่วโมง", "ค่าแรง = แรงกดดันเงินเฟ้อ", 1)
+            "core pce" in t || "pce" in t -> Info("ดัชนี PCE (เงินเฟ้อที่ Fed ใช้)", "เงินเฟ้อ", 1)
+            "cpi" in t -> Info("ดัชนีราคาผู้บริโภค (CPI)", "เงินเฟ้อ — ข่าวแรงมาก", 1)
+            "ppi" in t -> Info("ดัชนีราคาผู้ผลิต (PPI)", "เงินเฟ้อฝั่งต้นทุน", 1)
+            "federal funds" in t || "fomc statement" in t || "rate decision" in t -> Info("ประกาศดอกเบี้ย Fed", "ดอกเบี้ยนโยบาย — ข่าวแรงที่สุด", 1)
+            "fomc" in t && "minutes" in t -> Info("รายงานการประชุม Fed", "ท่าทีของ Fed", 0)
+            "powell" in t || "fed chair" in t || "speaks" in t -> Info("ประธาน Fed / เจ้าหน้าที่ Fed แถลง", "ท่าทีดอกเบี้ย (คำพูด)", 0)
+            "press conference" in t -> Info("แถลงข่าว Fed", "ท่าทีดอกเบี้ย", 0)
+            "gdp" in t -> Info("GDP สหรัฐฯ", "การเติบโตเศรษฐกิจ", 1)
+            "retail sales" in t -> Info("ยอดค้าปลีก", "การใช้จ่ายผู้บริโภค", 1)
+            "ism" in t && "services" in t -> Info("ISM ภาคบริการ", "ความแข็งแรงภาคบริการ", 1)
+            "ism" in t || "pmi" in t -> Info("ดัชนี PMI/ISM", "ความแข็งแรงภาคธุรกิจ", 1)
+            "confidence" in t || "sentiment" in t -> Info("ความเชื่อมั่นผู้บริโภค", "ความมั่นใจในการใช้จ่าย", 1)
+            "durable" in t -> Info("ยอดสั่งซื้อสินค้าคงทน", "การลงทุนภาคธุรกิจ", 1)
+            "housing" in t || "home sales" in t || "building permits" in t -> Info("ข้อมูลภาคอสังหาฯ", "ตลาดบ้าน", 1)
+            else -> Info(title, "ข่าวเศรษฐกิจสหรัฐฯ ผลกระทบสูง", 0)
+        }
+    }
+
+    /** "3.1%" → 3.1, "180K" → 180000, "-0.2%" → -0.2, "1.2M" → 1.2e6, "" → NaN */
+    fun num(s: String): Double {
+        val m = Regex("(-?[0-9]+(?:\\.[0-9]+)?)\\s*([KMB%]?)", RegexOption.IGNORE_CASE).find(s.replace(",", "")) ?: return Double.NaN
+        val v = m.groupValues[1].toDouble()
+        return when (m.groupValues[2].uppercase()) { "K" -> v * 1e3; "M" -> v * 1e6; "B" -> v * 1e9; else -> v }
+    }
+
+    private fun hhmm(t: Long) = "%02d:%02d".format(Session.hour(t), Session.cal(t).get(Calendar.MINUTE))
+
+    /** Message 30 minutes before the release. */
+    fun pre(e: NewsEvent, main: MainTrend, lq: LiqMap?, off: Double, hasPos: Boolean): String {
+        val i = info(e.title)
+        val f = num(e.forecast); val p = num(e.previous)
+        fun px(v: Double) = "%.2f".format(v + off)
+        val sb = StringBuilder()
+        sb.append("📰 อีก 30 นาที ข่าวแรง USD (${hhmm(e.t)} น.)\n${i.th}\n(${e.title})\nวัดอะไร: ${i.what}\n\n")
+        sb.append("📊 คาดการณ์ ${e.forecast.ifBlank { "—" }} · ครั้งก่อน ${e.previous.ifBlank { "—" }}\n")
+        if (!f.isNaN() && !p.isNaN() && i.usdUp != 0) {
+            val exp = when { f > p -> 1; f < p -> -1; else -> 0 } * i.usdUp
+            sb.append(when (exp) {
+                1 -> "ตลาดคาดว่าดอลลาร์จะได้แรงหนุน → แรงกดดันฝั่งทอง ⬇️\n"
+                -1 -> "ตลาดคาดว่าดอลลาร์จะอ่อน → ทองมีแรงหนุน ⬆️\n"
+                else -> "ตลาดคาดว่าทรงตัว → ตัวเลขจริงที่ห่างจากคาดการณ์จะเป็นตัวตัดสิน\n"
+            })
+        }
+        sb.append("\n🧭 ผลกับทอง\n")
+        when (i.usdUp) {
+            1 -> sb.append("• ออกมาสูงกว่าคาด → ดอลลาร์แข็ง → ทองมักลง 🔻\n• ต่ำกว่าคาด → ดอลลาร์อ่อน → ทองมักขึ้น 🔺\n")
+            -1 -> sb.append("• ออกมาสูงกว่าคาด → เศรษฐกิจแย่ ดอลลาร์อ่อน → ทองมักขึ้น 🔺\n• ต่ำกว่าคาด → ดอลลาร์แข็ง → ทองมักลง 🔻\n")
+            else -> sb.append("• ฟังน้ำเสียง: เข้ม/คุมเงินเฟ้อ (hawkish) → ทองลง 🔻 · ผ่อนคลาย/ลดดอกเบี้ย (dovish) → ทองขึ้น 🔺\n")
+        }
+        if (lq != null) {
+            val up = lq.above(); val dn = lq.below()
+            sb.append("• ช่วงข่าวทองมักเหวี่ยง %.0f–%.0f จุด กวาดสต็อปทั้งสองฝั่งก่อนเลือกทาง\n".format(lq.atr * 300, lq.atr * 600))
+            if (up != null) sb.append("• สต็อปฝั่งบนรออยู่ที่ ${up.first} ${px(up.second)}\n")
+            if (dn != null) sb.append("• สต็อปฝั่งล่างรออยู่ที่ ${dn.first} ${px(dn.second)}\n")
+        }
+        sb.append("\n🤖 บอทจะทำอะไร\n• หยุดเปิดไม้ใหม่ 30 นาทีก่อน–หลังข่าว\n")
+        sb.append(if (hasPos) "• มีไม้ค้างอยู่ → ไม้จากสมองบอทจะปิดก่อนข่าว (ไม้ที่เปิดเองใน MT5 ให้ตัดสินใจเอง)\n" else "• ตอนนี้ไม่มีไม้ค้าง ✅\n")
+        sb.append("• หลังข่าว 15 นาที จะส่งสรุปว่าราคาตอบสนองยังไง แล้วค่อยหาจังหวะตามสไตล์ \"ขึ้นไม่พ้นแล้วตบลง\"\n")
+        sb.append("• เทรนด์หลักตอนนี้: ${main.th}")
+        return sb.toString()
+    }
+
+    /** Message ~15 minutes after the release, from how price reacted. cs = 1-5 min candles around the release. */
+    fun post(e: NewsEvent, cs: List<Candle>, main: MainTrend, lq: LiqMap?, off: Double): String {
+        val i = info(e.title)
+        val before = cs.lastOrNull { it.ct <= e.t } ?: return "📰 ${i.th}: ยังไม่มีข้อมูลราคาหลังข่าว"
+        val after = cs.filter { it.t >= e.t }
+        if (after.isEmpty()) return "📰 ${i.th}: ยังไม่มีข้อมูลราคาหลังข่าว"
+        val p0 = before.c; val now = after.last().c
+        val hi = after.maxOf { it.h }; val lo = after.minOf { it.l }
+        val move = now - p0
+        val atr = lq?.atr ?: 1.0
+        val strong = abs(move) >= atr * 2
+        val dir = when { move > atr * 0.5 -> 1; move < -atr * 0.5 -> -1; else -> 0 }
+        fun px(v: Double) = "%.2f".format(v + off)
+        val sb = StringBuilder()
+        sb.append("📰 สรุปหลังข่าว ${i.th} (${hhmm(e.t)} น.)\n\n")
+        sb.append("ก่อนข่าว ${px(p0)} → ตอนนี้ ${px(now)} (%+.0f จุด)\n".format(move * 100))
+        sb.append("เหวี่ยง ${px(lo)} – ${px(hi)} (%.0f จุด)\n\n".format((hi - lo) * 100))
+        sb.append("🧠 ตีความ: ")
+        sb.append(when (dir) {
+            1 -> "ทองขึ้น → ตลาดมองว่าข่าวออกมา" + (if (i.usdUp != 0) "แย่ต่อดอลลาร์" else "ผ่อนคลาย (dovish)")
+            -1 -> "ทองลง → ตลาดมองว่าข่าวออกมา" + (if (i.usdUp != 0) "ดีต่อดอลลาร์" else "เข้มงวด (hawkish)")
+            else -> "ราคาไม่เลือกทาง → ข่าวออกมาใกล้คาดการณ์ หรือตลาดยังลังเล"
+        })
+        sb.append(if (strong) " · แรงมาก 💥\n" else "\n")
+        val sweptUp = (hi - p0) > atr && now < p0 + (hi - p0) * 0.4
+        val sweptDn = (p0 - lo) > atr && now > p0 - (p0 - lo) * 0.4
+        if (sweptUp) sb.append("👀 ขึ้นไปกวาดสต็อปด้านบนแล้วตบกลับ = ขึ้นไม่พ้น → ระวังลงต่อ\n")
+        if (sweptDn) sb.append("👀 ลงไปกวาดสต็อปด้านล่างแล้วเด้งกลับ = ลงไม่พ้น → ระวังขึ้นต่อ\n")
+        sb.append("\n🗺️ แผนหลังข่าว\n")
+        val with = dir != 0 && dir == main.dir
+        sb.append(when {
+            sweptUp && main.dir <= 0 -> "• ขึ้นไม่พ้นที่ ${px(hi)} + เทรนด์หลัก${if (main.dir < 0) "ขาลง" else "ไม่ชัด"} → จังหวะ SELL ตามสไตล์คุณ รอแท่งแดงยืนยัน · SL เหนือ ${px(hi + atr * 0.3)}\n"
+            sweptDn && main.dir >= 0 -> "• ลงไม่พ้นที่ ${px(lo)} + เทรนด์หลัก${if (main.dir > 0) "ขาขึ้น" else "ไม่ชัด"} → จังหวะ BUY รอแท่งเขียวยืนยัน · SL ใต้ ${px(lo - atr * 0.3)}\n"
+            dir == 0 -> "• ยังไม่ชัด รอแท่ง M15 ปิดยืนเหนือ ${px(hi)} หรือใต้ ${px(lo)} ก่อน\n"
+            with -> "• ข่าวไปทางเดียวกับเทรนด์หลัก (${main.th}) → รอย่อแล้วตามทิศข่าว อย่าไล่ราคา\n"
+            main.dir == 0 -> "• เทรนด์หลักยังไม่ชัด → ใช้ขอบ ${px(lo)} / ${px(hi)} เป็นกรอบ เล่นขึ้นไม่พ้น/ลงไม่พ้น\n"
+            else -> "• ข่าวสวนเทรนด์หลัก (${main.th}) → มักเป็นแค่การกวาดสต็อป ถ้าขึ้นไม่พ้น/ลงไม่พ้นที่ ${px(if (dir > 0) hi else lo)} คือจังหวะตามเทรนด์หลัก\n"
+        })
+        sb.append("• บอทกลับมาหาไม้หลังพ้น 30 นาทีจากเวลาข่าว และยังเช็คลิสต์ครบทุกไม้")
+        return sb.toString()
+    }
+
+    /** Short list of today's releases for the morning message. */
+    fun today(events: List<NewsEvent>, now: Long): String {
+        val d = Session.dayKey(now)
+        val list = events.filter { Session.dayKey(it.t) == d }.sortedBy { it.t }
+        if (list.isEmpty()) return "วันนี้ไม่มีข่าวแรง USD ✅ เทรดได้ตามแผน"
+        return list.joinToString("\n") { e ->
+            val i = info(e.title)
+            "• ${hhmm(e.t)} น. ${i.th} (คาด ${e.forecast.ifBlank { "—" }} / ก่อน ${e.previous.ifBlank { "—" }})\n  งดเทรด ${hhmm(e.t - 30 * 60_000L)}–${hhmm(e.t + 30 * 60_000L)} น. · " +
+                when (i.usdUp) { 1 -> "สูงกว่าคาด = ทองลง"; -1 -> "สูงกว่าคาด = ทองขึ้น"; else -> "ดูน้ำเสียง Fed" }
+        }
     }
 }
