@@ -93,6 +93,24 @@ class MainActivity : Activity() {
         })
         root.addView(money)
 
+        // ---- money brain: points → USD for a lot
+        val calc = card()
+        calc.addView(text("🧮 สมองคิดเงิน: TP/SL กี่จุด ได้/เสียเท่าไหร่", 16f, ACC, bold = true))
+        fun numBox(h: String, v: String) = EditText(this).apply {
+            hint = h; setText(v); setTextColor(TXT); setHintTextColor(MUT); textSize = 18f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val cLot = numBox("Lot เช่น 0.01", "0.01")
+        val cPts = numBox("จำนวนจุด เช่น 600", "")
+        val cOut = text(MoneyCalc.ladder(0.01, st.contract), 14f, TXT)
+        calc.addView(text("Lot", 12f, MUT)); calc.addView(cLot)
+        calc.addView(text("จุด (เว้นว่าง = ดูตาราง)", 12f, MUT)); calc.addView(cPts)
+        calc.addView(button("คำนวณ") {
+            cOut.text = MoneyCalc.command(cLot.text.toString() + " " + cPts.text.toString(), st.contract)
+        })
+        calc.addView(cOut)
+        root.addView(calc)
+
         // ---- report to the user's Telegram group
         val rep = card()
         rep.addView(text("📣 รายงานเข้ากลุ่ม Telegram ของฉัน", 16f, ACC, bold = true))

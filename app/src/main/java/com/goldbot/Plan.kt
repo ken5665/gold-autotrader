@@ -287,3 +287,52 @@ object DailyBrief {
         }
     }
 }
+
+/**
+ * "สมองคิดเงิน": converts gold points into USD for a lot size.
+ * Gold: 1 point = 0.01 in price; 1.00 lot = contract (100 oz) → 0.01 lot × 100 points = $1.
+ */
+object MoneyCalc {
+    fun usd(points: Double, lot: Double, contract: Double = 100.0) = points * 0.01 * contract * lot
+    private fun m(v: Double) = "$%,.2f".format(v)
+
+    /** Money plan of one order. tp1Pts/lotA/lotB describe a split order (70% to TP1, 30% runner to TP2). */
+    fun block(lot: Double, slPts: Double, tpPts: Double, contract: Double, balance: Double,
+              tp1Pts: Double = Double.NaN, lotA: Double = 0.0, lotB: Double = 0.0): String {
+        val sb = StringBuilder()
+        sb.append("💵 สมองคิดเงิน (%.2f lot · 1 จุด = %s)\n".format(lot, m(usd(1.0, lot, contract))))
+        val loss = usd(slPts, lot, contract)
+        sb.append("🛑 SL %.0f จุด → −%s".format(slPts, m(loss)))
+        if (balance > 0) sb.append(" (%.1f%% ของพอร์ต)".format(loss / balance * 100))
+        sb.append("\n")
+        val win = if (!tp1Pts.isNaN() && lotA > 0 && lotB > 0) {
+            val a = usd(tp1Pts, lotA, contract); val b = usd(tpPts, lotB, contract)
+            sb.append("🎯 TP1 %.0f จุด (%.2f lot) → +%s\n".format(tp1Pts, lotA, m(a)))
+            sb.append("🎯 TP2 %.0f จุด (%.2f lot) → +%s\n".format(tpPts, lotB, m(b)))
+            sb.append("✅ ถึงทุกเป้า → +%s · ถ้าได้แค่ TP1 แล้วไม้ที่เหลือโดนทุน → +%s\n".format(m(a + b), m(a)))
+            a + b
+        } else {
+            val a = usd(tpPts, lot, contract)
+            sb.append("🎯 TP %.0f จุด → +%s\n".format(tpPts, m(a)))
+            a
+        }
+        if (loss > 0) sb.append("⚖️ ได้:เสีย = 1:%.1f\n".format(win / loss))
+        sb.append("📏 ทุก 100 จุด = %s".format(m(usd(100.0, lot, contract))))
+        return sb.toString()
+    }
+
+    /** Table: points → USD for a lot. */
+    fun ladder(lot: Double, contract: Double = 100.0): String =
+        "📏 %.2f lot (1 จุด = %s)\n".format(lot, m(usd(1.0, lot, contract))) +
+            listOf(100, 200, 300, 500, 600, 800, 1000, 1500, 2000, 3000).joinToString("\n") { "%,5d จุด → %s".format(it, m(usd(it.toDouble(), lot, contract))) }
+
+    /** "/calc 0.02 500" → money for 500 points; "/calc 0.02" → table; "/calc" → table for 0.01. */
+    fun command(arg: String, contract: Double = 100.0): String {
+        val a = arg.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.mapNotNull { it.replace(",", "").toDoubleOrNull() }
+        val lot = a.getOrNull(0)?.takeIf { it > 0 && it <= 100 } ?: 0.01
+        val pts = a.getOrNull(1)
+        return if (pts != null && pts > 0)
+            "🧮 %.2f lot × %,.0f จุด = %s\n(ราคาทองวิ่ง %.2f ดอลลาร์)".format(lot, pts, m(usd(pts, lot, contract)), pts * 0.01)
+        else ladder(lot, contract) + "\n\nพิมพ์ /calc 0.02 500 = 0.02 lot ได้/เสีย 500 จุด เป็นเงินเท่าไหร่"
+    }
+}

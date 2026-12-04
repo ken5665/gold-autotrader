@@ -218,6 +218,7 @@ object AutoTrader {
                 "เข้า ~${fmt(r.entry + off)} · SL ${fmt(r.sl + off)} · TP ${fmt(r.tp + off)}" +
                 (if (!r.tp1.isNaN()) " (TP1 ${fmt(r.tp1 + off)})" else "") +
                 (if (r.paxgPrices && off == 0.0) "\n(ราคาอ้างอิง PAXG อาจต่างจากโบรกเล็กน้อย)" else "") +
+                "\n\n" + reviewMoney(app, r) +
                 "\n\nเหตุผลที่บอทไม่เข้าเอง: $why\n\n📋 เช็คลิสต์ก่อนเข้า\n" + PreTrade.text(cs) +
                 "\n\nความเห็นบอท: " + PreTrade.verdict(cs) +
                 (if (takeOk) "\n\n👉 ถ้าเห็นด้วย พิมพ์ /take $id ภายใน 15 นาที ให้บอทเข้าแทน (หรือกดเองใน MT5)"
@@ -226,6 +227,16 @@ object AutoTrader {
             TgBot.send(app, msg)
         }
     }
+
+    /** Money plan for an order sent to the user: lot the bot would use, money at SL and TP. */
+    private fun reviewMoney(ctx: Context, r: TradeReq): String = try {
+        val st = Store(ctx)
+        val (slD, tpD) = if (r.paxgPrices) abs(r.entry - r.sl) to abs(r.tp - r.entry)
+            else planStops(abs(r.entry - r.sl), abs(r.tp - r.entry)).let { it.first to it.second }
+        val lot = lotFor(ctx, slD, r.sizeMult).first.takeIf { it > 0 } ?: 0.01
+        MoneyCalc.block(lot, slD * 100, tpD * 100, st.contract, st.balance) +
+            (if (!r.paxgPrices) "\n(บอทขยาย SL/TP ตามกฎขั้นต่ำ 600 จุดแล้ว)" else "")
+    } catch (_: Exception) { "" }
 
     /** /take N from the group: place a reviewed order (soft checks skipped, hard rules still apply). */
     fun take(ctx: Context, id: Int): String {
@@ -416,6 +427,7 @@ object AutoTrader {
         if (lot > 1.0) { val st = Store(ctx); return abort("❌ lot คำนวณได้ ${fmt(lot)} สูงผิดปกติ (พอร์ต ${st.balance}, เสี่ยง ${st.riskPct}%, SL ห่าง ${fmt(slDist)}, สัญญา ${st.contract}) — ยกเลิก") }
 
         // staged exit: 70% to TP1, 30% runner to TP (sent as a second order right after this one)
+        val tpFull = tpDist; val lotAll = lot
         var runner: TradeReq? = null
         if (r.leg == 0 && !r.tp1.isNaN() && r.source != "ทดสอบ") {
             val tp1Dist = maxOf(abs(r.tp1 - r.entry), slDist * 0.6)
@@ -473,7 +485,11 @@ object AutoTrader {
         val gotSl = num(inSheet("sl_input")?.text)
         val gotTp = num(inSheet("tp_input")?.text)
         val mtLoss = money(loss)?.let { abs(it) }
-        val summary = "$side $sym ${fmt(lot)} lot · SL $slPips จุด ($loss) · TP $tpPips จุด ($prof) [${r.source}]\n$stopWhy"
+        val bal = Store(ctx).balance
+        val moneyTxt = if (runner != null) MoneyCalc.block(lotAll, slDist * 100, tpFull * 100, contract, bal, tpDist * 100, lot, lotAll - lot)
+            else if (r.leg == 2) "💵 ไม้วิ่งต่อ ${fmt(lot)} lot: SL −$%.2f · TP +$%.2f".format(riskUsd, rewardUsd)
+            else MoneyCalc.block(lot, slDist * 100, tpDist * 100, contract, bal)
+        val summary = "$side $sym ${fmt(lot)} lot · SL $slPips จุด ($loss) · TP $tpPips จุด ($prof) [${r.source}]\n$stopWhy\n\n$moneyTxt"
         val ok = gotLot != null && abs(gotLot - lot) < 0.001 && gotSl != null && abs(gotSl - slPips) < 0.5 &&
             gotTp != null && abs(gotTp - tpPips) < 0.5
         if (!ok) return abort("❌ ใส่ค่าไม่ติด (lot=$gotLot SL=$gotSl TP=$gotTp pip) — ยกเลิก\n$summary")
