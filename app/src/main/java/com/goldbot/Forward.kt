@@ -39,11 +39,19 @@ object Forward {
 object News {
     private const val FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 
+    /** Refresh every 3 h; after a failure wait 10 min (hammering the feed every minute gets the phone blocked). */
     fun refresh(ctx: Context) {
         val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - p.getLong("news_at2", 0) < 6 * 3600_000L) return
+        val now = System.currentTimeMillis()
+        if (now - p.getLong("news_at2", 0) < 3 * 3600_000L) return
+        if (now - p.getLong("news_fail_at", 0) < 10 * 60_000L) return
         try {
-            val arr = JSONArray(URL(FEED).readText())
+            val con = URL(FEED).openConnection() as java.net.HttpURLConnection
+            con.connectTimeout = 15000; con.readTimeout = 20000
+            con.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) GoldAutoTrader")
+            con.setRequestProperty("Accept", "application/json")
+            if (con.responseCode != 200) throw java.io.IOException("HTTP " + con.responseCode)
+            val arr = JSONArray(con.inputStream.bufferedReader().readText())
             val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
             val out = JSONArray()
             for (i in 0 until arr.length()) {
@@ -53,9 +61,22 @@ object News {
                 out.put(JSONObject().put("t", t).put("title", o.optString("title"))
                     .put("forecast", o.optString("forecast")).put("previous", o.optString("previous")))
             }
-            p.edit().putString("news_auto", out.toString()).putLong("news_at2", System.currentTimeMillis()).apply()
-        } catch (_: Exception) {
-            // keep the previous list; try again next cycle
+            p.edit().putString("news_auto", out.toString()).putLong("news_at2", now).putString("news_err", "").apply()
+            NewsAlarm.schedule(ctx, events(ctx).map { it.t }.distinct().filter { it > now })
+        } catch (e: Exception) {
+            p.edit().putLong("news_fail_at", now).putString("news_err", e.javaClass.simpleName + " " + (e.message ?: "")).apply()
+        }
+    }
+
+    /** One line for the dashboard and /news. */
+    fun status(ctx: Context): String {
+        val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
+        val ok = p.getLong("news_at2", 0); val err = p.getString("news_err", "") ?: ""
+        val f = SimpleDateFormat("EEE HH:mm", Locale("th"))
+        return when {
+            ok == 0L -> "⚠️ ยังดึงปฏิทินข่าวไม่สำเร็จ" + (if (err.isNotEmpty()) " ($err)" else "")
+            err.isNotEmpty() -> "อัปเดตล่าสุด ${f.format(java.util.Date(ok))} · ⚠️ รอบล่าสุดดึงไม่ได้ ($err)"
+            else -> "อัปเดต ${f.format(java.util.Date(ok))} ✅ · ข่าวแรง USD สัปดาห์นี้ ${events(ctx).size} ข่าว"
         }
     }
 

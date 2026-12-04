@@ -39,6 +39,7 @@
             android:turnScreenOn="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <receiver android:name=".NewsAlarm" android:exported="false" />
         <service
             android:name=".SignalService"
             android:exported="false"

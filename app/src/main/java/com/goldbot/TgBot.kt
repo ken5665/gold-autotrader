@@ -113,13 +113,34 @@ object TgBot {
     }
 
     /** Fire-and-forget send. */
+    /** Telegram rejects messages over 4096 characters: split long ones at line breaks. */
+    fun chunks(text: String, max: Int = 3800): List<String> {
+        if (text.length <= max) return listOf(text)
+        val out = ArrayList<String>(); val sb = StringBuilder()
+        for (line in text.split("\n")) {
+            if (sb.length + line.length + 1 > max && sb.isNotEmpty()) { out.add(sb.toString()); sb.setLength(0) }
+            sb.append(line.take(max)).append('\n')
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString().trimEnd())
+        return out
+    }
+
+    /** Send now and report whether Telegram accepted every part. Call from a background thread. */
+    fun sendOk(ctx: Context, text: String): Boolean {
+        if (!ready(ctx)) return false
+        return chunks(text).all { part ->
+            try { call(token(ctx), "sendMessage", "chat_id=" + enc(chatId(ctx)) + "&text=" + enc(part) + "&disable_web_page_preview=true").optBoolean("ok") }
+            catch (_: Exception) { false }
+        }
+    }
+
     fun send(ctx: Context, text: String) {
         if (!ready(ctx)) return
         val tok = token(ctx)
         val chat = chatId(ctx)
         Thread {
             try {
-                call(tok, "sendMessage", "chat_id=" + enc(chat) + "&text=" + enc(text) + "&disable_web_page_preview=true")
+                for (part in chunks(text)) call(tok, "sendMessage", "chat_id=" + enc(chat) + "&text=" + enc(part) + "&disable_web_page_preview=true")
             } catch (_: Exception) {}
         }.start()
     }

@@ -388,39 +388,57 @@ object NewsBrain {
 
     private fun hhmm(t: Long) = "%02d:%02d".format(Session.hour(t), Session.cal(t).get(Calendar.MINUTE))
 
-    /** Message 30 minutes before the release. */
-    fun pre(e: NewsEvent, main: MainTrend, lq: LiqMap?, off: Double, hasPos: Boolean): String {
-        val i = info(e.title)
-        val f = num(e.forecast); val p = num(e.previous)
+    /** Most market-moving first: Fed > NFP > CPI/PCE > the rest. */
+    private fun rank(title: String): Int { val t = title.lowercase(); return when {
+        "federal funds" in t || "fomc" in t || "rate decision" in t -> 0; "non-farm" in t -> 1; "cpi" in t || "pce" in t -> 2
+        "unemployment rate" in t || "average hourly" in t -> 3; else -> 4 } }
+
+    /** Message before the release; every event at the same minute goes into one message. */
+    fun pre(e: NewsEvent, main: MainTrend, lq: LiqMap?, off: Double, hasPos: Boolean, now: Long = e.t - 30 * 60_000L): String =
+        preGroup(listOf(e), main, lq, off, hasPos, now)
+
+    fun preGroup(evs: List<NewsEvent>, main: MainTrend, lq: LiqMap?, off: Double, hasPos: Boolean, now: Long): String {
+        val list = evs.sortedBy { rank(it.title) }
+        val t = list.first().t
+        val mins = ((t - now) / 60_000L).coerceAtLeast(0)
         fun px(v: Double) = "%.2f".format(v + off)
         val sb = StringBuilder()
-        sb.append("📰 อีก 30 นาที ข่าวแรง USD (${hhmm(e.t)} น.)\n${i.th}\n(${e.title})\nวัดอะไร: ${i.what}\n\n")
-        sb.append("📊 คาดการณ์ ${e.forecast.ifBlank { "—" }} · ครั้งก่อน ${e.previous.ifBlank { "—" }}\n")
-        if (!f.isNaN() && !p.isNaN() && i.usdUp != 0) {
-            val exp = when { f > p -> 1; f < p -> -1; else -> 0 } * i.usdUp
-            sb.append(when (exp) {
-                1 -> "ตลาดคาดว่าดอลลาร์จะได้แรงหนุน → แรงกดดันฝั่งทอง ⬇️\n"
-                -1 -> "ตลาดคาดว่าดอลลาร์จะอ่อน → ทองมีแรงหนุน ⬆️\n"
-                else -> "ตลาดคาดว่าทรงตัว → ตัวเลขจริงที่ห่างจากคาดการณ์จะเป็นตัวตัดสิน\n"
-            })
+        sb.append("📰 อีก $mins นาที ข่าวแรง USD (${hhmm(t)} น.)" + (if (list.size > 1) " — ออกพร้อมกัน ${list.size} ตัว" else "") + "\n")
+        var score = 0
+        for (e in list) {
+            val i = info(e.title); val f = num(e.forecast); val p = num(e.previous)
+            sb.append("\n▪️ ${i.th}\n(${e.title}) — ${i.what}\n📊 คาด ${e.forecast.ifBlank { "—" }} · ครั้งก่อน ${e.previous.ifBlank { "—" }}\n")
+            when (i.usdUp) {
+                1 -> sb.append("สูงกว่าคาด = ดอลลาร์แข็ง ทองลง 🔻 · ต่ำกว่าคาด = ทองขึ้น 🔺\n")
+                -1 -> sb.append("สูงกว่าคาด = เศรษฐกิจแย่ ทองขึ้น 🔺 · ต่ำกว่าคาด = ทองลง 🔻\n")
+                else -> sb.append("ฟังน้ำเสียง: เข้มงวด (hawkish) ทองลง 🔻 · ผ่อนคลาย (dovish) ทองขึ้น 🔺\n")
+            }
+            if (!f.isNaN() && !p.isNaN() && i.usdUp != 0) {
+                val exp = when { f > p -> 1; f < p -> -1; else -> 0 } * i.usdUp
+                score += exp * (if (rank(e.title) <= 1) 2 else 1)
+                sb.append(when (exp) { 1 -> "→ ตลาดคาดดอลลาร์ได้แรงหนุน (กดดันทอง)\n"; -1 -> "→ ตลาดคาดดอลลาร์อ่อน (หนุนทอง)\n"; else -> "→ คาดทรงตัว ตัวเลขจริงที่ห่างจากคาดคือตัวตัดสิน\n" })
+            }
         }
-        sb.append("\n🧭 ผลกับทอง\n")
-        when (i.usdUp) {
-            1 -> sb.append("• ออกมาสูงกว่าคาด → ดอลลาร์แข็ง → ทองมักลง 🔻\n• ต่ำกว่าคาด → ดอลลาร์อ่อน → ทองมักขึ้น 🔺\n")
-            -1 -> sb.append("• ออกมาสูงกว่าคาด → เศรษฐกิจแย่ ดอลลาร์อ่อน → ทองมักขึ้น 🔺\n• ต่ำกว่าคาด → ดอลลาร์แข็ง → ทองมักลง 🔻\n")
-            else -> sb.append("• ฟังน้ำเสียง: เข้ม/คุมเงินเฟ้อ (hawkish) → ทองลง 🔻 · ผ่อนคลาย/ลดดอกเบี้ย (dovish) → ทองขึ้น 🔺\n")
-        }
+        sb.append("\n🧭 ภาพรวมที่ตลาดคาด: " + when { score > 0 -> "ดอลลาร์แข็ง → ทองมีแรงกดดัน ⬇️"; score < 0 -> "ดอลลาร์อ่อน → ทองมีแรงหนุน ⬆️"; else -> "ก้ำกึ่ง → ตัวเลขจริงเทียบกับคาดการณ์จะชี้ทาง" } + "\n")
+        sb.append("⚠️ ราคามักไปทางที่ \"ผิดจากคาด\" — ถ้าตัวเลขจริงออกมาตรงข้ามกับที่ตลาดคาด ราคาจะวิ่งแรง\n")
         if (lq != null) {
             val up = lq.above(); val dn = lq.below()
-            sb.append("• ช่วงข่าวทองมักเหวี่ยง %.0f–%.0f จุด กวาดสต็อปทั้งสองฝั่งก่อนเลือกทาง\n".format(lq.atr * 300, lq.atr * 600))
-            if (up != null) sb.append("• สต็อปฝั่งบนรออยู่ที่ ${up.first} ${px(up.second)}\n")
-            if (dn != null) sb.append("• สต็อปฝั่งล่างรออยู่ที่ ${dn.first} ${px(dn.second)}\n")
+            sb.append("\n💧 ช่วงข่าวทองมักเหวี่ยง %.0f–%.0f จุด กวาดสต็อปทั้งสองฝั่งก่อนเลือกทาง\n".format(lq.atr * 300, lq.atr * 600))
+            if (up != null) sb.append("• สต็อปฝั่งบน: ${up.first} ${px(up.second)}\n")
+            if (dn != null) sb.append("• สต็อปฝั่งล่าง: ${dn.first} ${px(dn.second)}\n")
         }
         sb.append("\n🤖 บอทจะทำอะไร\n• หยุดเปิดไม้ใหม่ 30 นาทีก่อน–หลังข่าว\n")
         sb.append(if (hasPos) "• มีไม้ค้างอยู่ → ไม้จากสมองบอทจะปิดก่อนข่าว (ไม้ที่เปิดเองใน MT5 ให้ตัดสินใจเอง)\n" else "• ตอนนี้ไม่มีไม้ค้าง ✅\n")
         sb.append("• หลังข่าว 15 นาที จะส่งสรุปว่าราคาตอบสนองยังไง แล้วค่อยหาจังหวะตามสไตล์ \"ขึ้นไม่พ้นแล้วตบลง\"\n")
         sb.append("• เทรนด์หลักตอนนี้: ${main.th}")
         return sb.toString()
+    }
+
+    /** Post-release summary for a group (named after the most important release). */
+    fun postGroup(evs: List<NewsEvent>, cs: List<Candle>, main: MainTrend, lq: LiqMap?, off: Double): String {
+        val list = evs.sortedBy { rank(it.title) }
+        val head = post(list.first(), cs, main, lq, off)
+        return if (list.size > 1) head.replaceFirst("\n", " + อีก ${list.size - 1} ข่าว\n") else head
     }
 
     /** Message ~15 minutes after the release, from how price reacted. cs = 1-5 min candles around the release. */

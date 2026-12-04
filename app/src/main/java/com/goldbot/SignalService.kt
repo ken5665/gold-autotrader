@@ -95,21 +95,29 @@ class SignalService : Service() {
         }
 
         /** 30 min before each high-impact USD release: analysis; 15 min after: price reaction. Each sent once. */
-        fun newsWatch(ctx: Context) {
+        /**
+         * Before each high-impact USD release (any time in the last 35 min, so a phone that slept through
+         * the 30-min mark still gets it) and 15–90 min after. Releases at the same minute are one message.
+         * A message counts as sent only when Telegram confirms it.
+         */
+        @Synchronized fun newsWatch(ctx: Context) {
             if (!TgBot.ready(ctx)) return
             val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
             val sent = p.getString("news_sent", "")!!.split(",").filter { it.isNotEmpty() }.toMutableList()
             val now = System.currentTimeMillis()
             val off = p.getFloat("broker_off", 0f).toDouble()
-            val r = lastBrain ?: return
-            for (e in News.events(ctx)) {
-                val kPre = "pre${e.t}"; val kPost = "post${e.t}"
-                if (e.t - now in 1..31 * 60_000L && kPre !in sent) {
-                    TgBot.send(ctx, NewsBrain.pre(e, r.mainTrend, lastLiq, off, r.pos != null)); sent.add(kPre)
+            val r = lastBrain
+            val main = r?.mainTrend ?: MainTrend.NEUTRAL
+            for ((t, evs) in News.events(ctx).groupBy { it.t }) {
+                val kPre = "pre$t"; val kPost = "post$t"
+                if (t - now in 0..35 * 60_000L && kPre !in sent) {
+                    if (TgBot.sendOk(ctx, NewsBrain.preGroup(evs, main, lastLiq, off, r?.pos != null, now))) sent.add(kPre)
+                } else if (now - t in 0 until 15 * 60_000L && kPre !in sent) {
+                    sent.add(kPre)   // too late for a preview; the reaction summary follows at +15 min
                 }
-                if (now - e.t in 15 * 60_000L..60 * 60_000L && kPost !in sent) {
-                    val cs = try { Market.candles("1m", 120) } catch (_: Exception) { emptyList() }
-                    if (cs.isNotEmpty()) { TgBot.send(ctx, NewsBrain.post(e, cs, r.mainTrend, lastLiq, off)); sent.add(kPost) }
+                if (now - t in 15 * 60_000L..90 * 60_000L && kPost !in sent) {
+                    val cs = try { Market.candles("1m", 180) } catch (_: Exception) { emptyList() }
+                    if (cs.isNotEmpty() && TgBot.sendOk(ctx, NewsBrain.postGroup(evs, cs, main, lastLiq, off))) sent.add(kPost)
                 }
             }
             p.edit().putString("news_sent", sent.takeLast(40).joinToString(",")).apply()
@@ -122,9 +130,8 @@ class SignalService : Service() {
             val next = ev.filter { it.t > now }.minByOrNull { it.t }
             val off = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getFloat("broker_off", 0f).toDouble()
             val r = lastBrain
-            return "📰 ข่าววันนี้\n" + NewsBrain.today(ev, now) +
-                (if (next != null && r != null) "\n\n— ข่าวถัดไป —\n" + NewsBrain.pre(next, r.mainTrend, lastLiq, off, r.pos != null)
-                    .replaceFirst("อีก 30 นาที ข่าวแรง USD", "ข่าวแรง USD ถัดไป") else "")
+            return "📰 ข่าววันนี้\n" + NewsBrain.today(ev, now) + "\n\nปฏิทินข่าว: " + News.status(ctx) +
+                (if (next != null) "\n\n— ข่าวถัดไป —\n" + NewsBrain.preGroup(ev.filter { it.t == next.t }, r?.mainTrend ?: MainTrend.NEUTRAL, lastLiq, off, r?.pos != null, now) else "")
         }
 
         /** Morning message after 08:00 Bangkok, once per day (force = send now). */
@@ -136,9 +143,8 @@ class SignalService : Service() {
             val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด"
             val msg = Store(ctx).let { s -> DailyBrief.build(day, s.balance, r.mainTrend, planText(ctx), News.upcoming(ctx), s.targetUsd(),
                 chartText(ctx, r), NewsBrain.today(News.events(ctx), now)) }
-            p.edit().putInt("brief_day", day).apply()
-            if (force) return msg
-            TgBot.send(ctx, msg)
+            if (force) { p.edit().putInt("brief_day", day).apply(); return msg }
+            if (TgBot.sendOk(ctx, msg)) p.edit().putInt("brief_day", day).apply()   // retried next minute if Telegram failed
             return msg
         }
 
@@ -184,6 +190,7 @@ class SignalService : Service() {
                 "โซน: " + (r.map?.zones?.joinToString(" · ") { (if (it.demand) "D " else "S ") + "%.1f–%.1f".format(it.bot, it.top) } ?: "—"),
                 "บริหารเงิน: เสี่ยง %.2f%% ต่อไม้ · ".format(r.riskDyn) + r.riskWhy,
                 "ข่าวแรง USD ถัดไป: " + News.upcoming(ctx),
+                "ปฏิทินข่าว: " + News.status(ctx),
                 Forward.summary(ctx, AutoTrader.source(ctx)),
                 "ML: ทายถูก %.0f%% นอกตัวอย่าง (%d ครั้ง) · ตอนนี้โอกาสขึ้น %.0f%%".format(
                     (r.quant?.mlAccuracy ?: 0.0) * 100, r.quant?.mlTested ?: 0, (r.quant?.mlProb ?: 0.5) * 100),
@@ -307,12 +314,14 @@ class SignalService : Service() {
     private fun loop() {
         val st = Store(this)
         while (alive && st.running) {
+            // news, morning message and Telegram commands must not depend on the price feed working
+            try { News.refresh(this) } catch (_: Exception) {}
+            try { newsWatch(this) } catch (_: Exception) {}
+            try { TgBot.poll(this) } catch (_: Exception) {}
             try {
                 if (goldMarketOpen()) {
                     checkOnce(this, notifyNew = true)
                     try { morningBrief(this, false) } catch (_: Exception) {}
-                    try { newsWatch(this) } catch (_: Exception) {}
-                    try { TgBot.poll(this) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"
                 }
