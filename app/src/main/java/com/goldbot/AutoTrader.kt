@@ -73,6 +73,7 @@ object AutoTrader {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("auto_on_v2", false)
     fun setEnabled(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("auto_on_v2", v).apply()
+    fun isGold(s: String) = Regex("XAU|GOLD", RegexOption.IGNORE_CASE).containsMatchIn(s)
     fun symbol(ctx: Context) = prefs(ctx).getString("mt5_symbol", "XAUUSD")!!
     fun setSymbol(ctx: Context, v: String) = prefs(ctx).edit().putString("mt5_symbol", v.trim()).apply()
     /** Which signals are traded automatically: TG, ULTRA or BOTH */
@@ -536,7 +537,7 @@ object AutoTrader {
         if (!dry && r.leg != 2 && tradesToday(ctx) >= 3) return "⏸️ ครบ 3 ไม้ต่อวันแล้ว ไม่เปิดเพิ่ม"
         if (!dry && r.leg != 2 && gate(ctx) != null) return "🔒 ยังไม่ปลดล็อกเงินจริง: ${gate(ctx)}"
         if (!dry && r.leg != 2 && recentOpposite(ctx, r.side)) return "⏭️ ข้าม: ไม้ล่าสุดเป็นฝั่งตรงข้าม (ภายใน 6 ชม.) — บอทไม่เปิดไม้สวนกันเอง"
-        val sym = symbol(ctx)
+        var sym = symbol(ctx)
         val side = if (r.side == 1) "BUY" else "SELL"
 
         // 1) wake the screen and open MT5
@@ -562,7 +563,11 @@ object AutoTrader {
         Thread.sleep(1500)
         snap(ctx, "2 แท็บกราฟ")
         val info = waitFor("chart_info")?.text?.toString() ?: ""
-        if (!info.trim().startsWith(sym, true)) return "❌ กราฟที่เปิดใน MT5 คือ \"${info.lines().firstOrNull()}\" ไม่ใช่ $sym — เปิดกราฟ $sym ค้างไว้"
+        // each broker names gold differently (XAUUSD, GOLD, GOLD.wis, XAUUSDm …): use whatever gold chart is open
+        val chartSym = info.trim().lines().firstOrNull()?.substringBefore('▾')?.trim()?.substringBefore(' ') ?: ""
+        if (!isGold(chartSym)) return "❌ กราฟที่เปิดใน MT5 คือ \"$chartSym\" ไม่ใช่ทองคำ — เปิดกราฟทองคำ (XAUUSD / GOLD) ค้างไว้"
+        if (!chartSym.equals(sym, true)) { setSymbol(ctx, chartSym); log(ctx, "ℹ️ โบรกใช้ชื่อทองคำว่า $chartSym — จำไว้แล้ว") }
+        sym = chartSym
 
         // 3) open the order sheet, read the live broker price, switch to Market Execution
         click(find("menu_chart_new_limit_order") ?: return "❌ หาปุ่ม Pending Order ไม่เจอ")
