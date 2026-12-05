@@ -14,7 +14,9 @@ import java.net.URLEncoder
 object RealGold {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
     fun key(ctx: Context) = prefs(ctx).getString("td_key", "") ?: ""
-    fun setKey(ctx: Context, k: String) = prefs(ctx).edit().putString("td_key", k.trim()).putBoolean("td_ok", false).apply()
+    /** Accepts the bare key or a pasted URL containing apikey=…; keeps letters/digits only (drops spaces, quotes, newlines). */
+    fun cleanKey(k: String): String = (Regex("apikey=([A-Za-z0-9]+)").find(k)?.groupValues?.get(1) ?: k).filter { it.isLetterOrDigit() }
+    fun setKey(ctx: Context, k: String) = prefs(ctx).edit().putString("td_key", cleanKey(k)).putBoolean("td_ok", false).apply()
     fun ok(ctx: Context) = key(ctx).isNotBlank() && prefs(ctx).getBoolean("td_ok", false)
 
     data class Data(val cs: List<Candle>, val c1: List<Candle>, val c2: List<Candle>, val eur: List<Candle>?, val source: String)
@@ -67,12 +69,14 @@ object RealGold {
     /** Test the key and the feed: 30 recent 5-minute bars, compared with the Binance gold price. */
     fun test(ctx: Context): String {
         if (key(ctx).isBlank()) return "ยังไม่ได้ใส่ Twelve Data API key"
+        val n = key(ctx).length
         val (cs, err) = get(ctx, "5m", 30, null)
         val ref = Market.price()
         val good = err == null && TwelveParse.sane(cs, ref)
         prefs(ctx).edit().putBoolean("td_ok", good).apply()
         return if (good) "✅ ใช้ข้อมูลทองจริง XAU/USD ได้แล้ว: ราคาล่าสุด %.2f (PAXG %.2f) — ห้องวิจัย/แบ็คเทสต์จะใช้ข้อมูลนี้".format(cs.last().c, ref ?: 0.0)
         else "❌ ใช้ข้อมูลทองจริงไม่ได้: " + (err ?: if (cs.isEmpty()) "ไม่มีข้อมูล" else "ราคาไม่ตรงกับทอง (%.2f)".format(cs.last().c)) +
+            (if (err?.contains("apikey", true) == true) "\n→ key ที่ใส่ไว้ยาว $n ตัวอักษร (ปกติ 32) — ถ้าเพิ่งสร้าง key ใหม่ ต้องใช้อันใหม่ อันเก่าที่ลบแล้วจะใช้ไม่ได้" else "") +
             "\nบอทจะใช้ PAXG จาก Binance ต่อไปเหมือนเดิม" + (if (err?.contains("plan", true) == true || err?.contains("Grow", true) == true) "\n(แพ็กเกจฟรีอาจไม่มี XAU/USD)" else "")
     }
 

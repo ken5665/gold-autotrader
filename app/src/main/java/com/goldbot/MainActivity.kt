@@ -174,6 +174,7 @@ class MainActivity : Activity() {
         rg.addView(button("บันทึก + ทดสอบ") {
             RealGold.setKey(this, tdKey.text.toString())
             tdOut.text = "กำลังทดสอบ…"
+            tdKey.setText(RealGold.key(this))
             Thread { val r = RealGold.test(applicationContext); runOnUiThread { tdOut.text = r + "\n" + RealGold.status(this) } }.start()
         })
         rg.addView(tdOut)
