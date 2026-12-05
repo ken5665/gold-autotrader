@@ -233,6 +233,8 @@ object Manager {
         if (p.getInt("weekly_sent", 0) == wk || !TgBot.ready(ctx)) return
         p.edit().putInt("weekly_sent", wk).apply()
         Thread {
+            // real-data backtest every week → prune losing modules
+            try { TgBot.sendOk(ctx, "🧪 Backtest ราคาจริงประจำสัปดาห์ (6000 แท่ง)\n" + Backtest.run(ctx, 6000) {}) } catch (_: Exception) {}
             val w = Journal.week(journal(ctx), now)
             val txt = Journal.stats(w, "📊 สรุปเทรดสัปดาห์นี้") + "\n\n🧑‍🏫 บทเรียน\n" + Journal.coach(w) + "\n\n" + Forward.summary(ctx, "ULTRA")
             TgBot.sendOk(ctx, txt)

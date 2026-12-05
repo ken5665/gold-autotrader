@@ -119,7 +119,13 @@ class SignalService : Service() {
                 }
                 if (now - t in 15 * 60_000L..90 * 60_000L && kPost !in sent) {
                     val cs = try { Market.candles("1m", 180) } catch (_: Exception) { emptyList() }
-                    if (cs.isNotEmpty() && TgBot.sendOk(ctx, NewsBrain.postGroup(evs, cs, main, lastLiq, off))) sent.add(kPost)
+                    if (cs.isNotEmpty() && TgBot.sendOk(ctx, NewsBrain.postGroup(evs, cs, main, lastLiq, off))) {
+                        sent.add(kPost)
+                        // the free calendar has no actual figures: let the AI look them up (only with a Claude key)
+                        AiBrain.quick(ctx, "คุณคือนักวิเคราะห์ข่าวเศรษฐกิจ ค้นเว็บหาตัวเลขจริงที่เพิ่งประกาศ ตอบภาษาไทย ข้อความล้วน ไม่เกิน 6 บรรทัด",
+                            "ข่าวสหรัฐที่เพิ่งออก: " + evs.joinToString(" · ") { "${it.title} (คาด ${it.forecast} ก่อน ${it.previous})" } +
+                                "\nบอกตัวเลขจริงแต่ละตัว ดีกว่า/แย่กว่าคาด และสรุปว่ากระทบดอลลาร์และทองทางไหน")?.let { TgBot.sendOk(ctx, "📊 ตัวเลขจริง (AI ค้นเว็บ)\n$it") }
+                    }
                 }
             }
             p.edit().putString("news_sent", sent.takeLast(40).joinToString(",")).apply()

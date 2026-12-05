@@ -72,11 +72,31 @@ object AiBrain {
 
     class AiError(msg: String) : Exception(msg)
 
-    private fun call(key: String, model: String, messages: JSONArray): String {
+    /** One-off question without chat memory (risk check, news figures). Returns null if there is no key or it failed. */
+    fun quick(ctx: Context, system: String, prompt: String, maxTokens: Int = 600): String? {
+        val k = key(ctx); if (k.isEmpty()) return null
+        return try { call(k, model(ctx), JSONArray().put(JSONObject().put("role", "user").put("content", prompt)), system, maxTokens) } catch (_: Exception) { null }
+    }
+
+    /**
+     * Risk manager's second opinion on a real-money entry. Returns (approved?, reason); approved = null when
+     * the AI could not be asked (no key, error) — the bot then follows its own rules.
+     */
+    fun verdict(ctx: Context, plan: String): Pair<Boolean?, String> {
+        val sys = "คุณคือผู้จัดการความเสี่ยงอาวุโสของกองทุนทองคำ ตรวจไม้ก่อนส่งคำสั่งจริง ให้อนุมัติเฉพาะไม้ที่มีเหตุผลรองรับและความเสี่ยงสมเหตุสมผล " +
+            "ปฏิเสธถ้า: ข่าวแรงใกล้มาก, ราคาอยู่ติดแนวสภาพคล่องฝั่งตรงข้าม, สวนปัจจัยหลักชัดเจน, หรือมีเหตุการณ์ล่าสุด (ค้นเว็บได้) ที่ทำให้ไม้นี้อันตราย " +
+            "ตอบภาษาไทย บรรทัดแรกต้องเป็นคำว่า อนุมัติ หรือ ไม่อนุมัติ เท่านั้น บรรทัดถัดไปเหตุผลสั้น ๆ ไม่เกิน 2 บรรทัด"
+        val ans = quick(ctx, sys, "ไม้ที่จะเข้า:\n$plan\n\n===== ข้อมูลจากบอท =====\n" + try { pack(ctx) } catch (_: Exception) { "" }, 300) ?: return null to "AI ไม่ตอบ"
+        val first = ans.trim().lines().firstOrNull()?.trim() ?: ""
+        val why = ans.trim().lines().drop(1).joinToString(" ").trim().take(300)
+        return when { first.startsWith("ไม่อนุมัติ") -> false to why; first.startsWith("อนุมัติ") -> true to why; else -> null to ans.take(200) }
+    }
+
+    private fun call(key: String, model: String, messages: JSONArray, system: String = SYSTEM, maxTokens: Int = 2000): String {
         var msgs = messages
         val out = StringBuilder()
         for (round in 0 until 3) {
-            val body = JSONObject().put("model", model).put("max_tokens", 2000).put("system", SYSTEM).put("messages", msgs)
+            val body = JSONObject().put("model", model).put("max_tokens", maxTokens).put("system", system).put("messages", msgs)
                 .put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 4)))
             val con = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
             con.requestMethod = "POST"; con.doOutput = true; con.connectTimeout = 20000; con.readTimeout = 120000

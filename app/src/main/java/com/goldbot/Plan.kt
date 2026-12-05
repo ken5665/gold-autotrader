@@ -591,3 +591,12 @@ object Discipline {
         return out
     }
 }
+
+/**
+ * Weekly self-pruning on real data: a module whose stress-test result (costs ×2) is negative over enough
+ * trades is switched off; it comes back automatically when a later backtest shows it positive again.
+ */
+object Prune {
+    data class Mod(val name: String, val n: Int, val r: Double)
+    fun decide(stress: List<Mod>, minTrades: Int = 15): Set<String> = stress.filter { it.n >= minTrades && it.r < 0 }.map { it.name }.toSet()
+}

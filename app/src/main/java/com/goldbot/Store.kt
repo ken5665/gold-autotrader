@@ -100,8 +100,12 @@ class Store(ctx: Context) {
     fun cfg() = BrainCfg(
         mode = mode, newsMode = newsMode, news = newsTimes() + autoNews,
         balance = balance, riskPct = riskPct, tp1R = tp1R, tp2R = tp2R,
-        contract = contract, maxDayR = maxDayR, cost = cost
+        contract = contract, maxDayR = maxDayR, cost = cost, disabled = disabled
     )
+    /** modules switched off by the last real-data backtest */
+    var disabled: Set<String>
+        get() = (p.getString("mods_off", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
+        set(v) = p.edit().putString("mods_off", v.joinToString(",")).apply()
 
     fun addLog(text: String) {
         val arr = JSONArray(p.getString("log", "[]"))

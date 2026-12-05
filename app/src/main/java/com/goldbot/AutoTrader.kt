@@ -293,6 +293,13 @@ object AutoTrader {
                     if (r.approved) { TgBot.send(app, "⛔ เข้าออเดอร์ให้ไม่ได้: $why"); return@execute }
                     review(app, r, cs, why); return@execute
                 }
+                // second opinion from the AI risk manager before real money (only when a Claude key is set)
+                if (!r.approved && AiBrain.key(app).isNotEmpty() && !isDemo(app)) {
+                    val plan = "${if (r.side == 1) "BUY" else "SELL"} ทองคำ จาก ${r.source} · เข้า ~${fmt(r.entry)} SL ${fmt(r.sl)} TP ${fmt(r.tp)}" + (if (r.paxgPrices) " (ราคา PAXG)" else " (ราคาโบรก)")
+                    val (ok, reason) = AiBrain.verdict(app, plan)
+                    if (ok == false) { review(app, r, cs, "🧠 AI ผู้จัดการความเสี่ยงไม่อนุมัติ: $reason"); return@execute }
+                    if (ok == true) log(app, "🧠 AI อนุมัติ: $reason")
+                }
             }
             pendingRunner = null
             var msg = try { execute(app, r, dryRun) } catch (e: Exception) { "❌ ผิดพลาด: ${e.javaClass.simpleName} ${e.message ?: ""}" }

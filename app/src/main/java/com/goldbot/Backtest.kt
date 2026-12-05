@@ -21,7 +21,7 @@ object Backtest {
         val c2 = Market.history(h2, (span / ms(h2)).toInt() + 200)
         val eur = try { Market.history(tf, cs.size, "EURUSDT") } catch (_: Exception) { null }
         progress("กำลังจำลองการเทรด…")
-        val base = st.cfg().copy(news = emptyList(), compound = false)
+        val base = st.cfg().copy(news = emptyList(), compound = false, disabled = emptySet())   // judge every module
         val r = Brain(base).run(cs, c1, c2, eur)
         progress("Stress test (ค่าใช้จ่าย ×2)…")
         val r2 = Brain(base.copy(cost = base.cost * 2)).run(cs, c1, c2, eur)
@@ -50,6 +50,12 @@ object Backtest {
             else -> "✅ ผ่านเกณฑ์ย้อนหลัง — ขั้นต่อไปคือทดสอบเดินหน้า (Demo) ให้ครบ 40 ไม้"
         }
         sb.append("\n\n").append(verdict)
+        // self-pruning: modules that lose under doubled costs are switched off until a later test clears them
+        val off = Prune.decide(r2.mods.map { Prune.Mod(it.name, it.n, it.r) })
+        val before = st.disabled
+        st.disabled = off
+        sb.append("\n\n✂️ ท่าที่ปิดอัตโนมัติ (ขาดทุนใน stress test ≥15 ไม้): " + (if (off.isEmpty()) "ไม่มี" else off.joinToString()))
+        (before - off).takeIf { it.isNotEmpty() }?.let { sb.append("\n♻️ เปิดกลับมา: " + it.joinToString()) }
         sb.append("\n\n(ผลย้อนหลังไม่รับประกันอนาคต ราคา PAXG อาจต่างจากโบรกเล็กน้อย)")
         st.backtest = sb.toString()
         return sb.toString()

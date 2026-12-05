@@ -21,6 +21,10 @@ data class BrainCfg(
     val trFast: Int = 20, val trSlow: Int = 50,
     val enFast: Int = 3, val enSlow: Int = 8,
     val useSess: Boolean = true, val sessStartH: Int = 8, val sessEndH: Int = 24,
+    /** "สภาระดมสมอง": how many of the 8 independent experts must agree before an entry (0 = off) */
+    val councilMin: Int = 5,
+    /** modules switched off by the weekly real-data backtest */
+    val disabled: Set<String> = emptySet(),
     val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
     val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
     val cost: Double = 0.3,
@@ -64,7 +68,8 @@ data class BrainResult(
     val chartOffset: Int = 0, val riskDyn: Double = 1.0, val riskWhy: String = "", val vetoed: Int = 0,
     val grossWinR: Double = 0.0, val grossLossR: Double = 0.0, val halted: Boolean = false,
     val mainTrend: MainTrend = MainTrend.NEUTRAL, val mainExhausted: Boolean = false, val mainWhy: String = "",
-    val trendBlocked: Int = 0, val counterTrades: Int = 0
+    val trendBlocked: Int = 0, val counterTrades: Int = 0,
+    val councilBlocked: Int = 0, val councilPass: Int = 0
 )
 
 object Ind {
@@ -328,6 +333,8 @@ class Brain(private val c: BrainCfg) {
         val bbw = DoubleArray(n) { (bbU[it] - bbL[it]) / bbM[it] }
         val rank = Ind.percentrank(bbw, c.sqzLook)
         val quant = Quant.run(cs, atr, eur)
+        val dollar = Quant.dollarFeature(cs, eur)
+        var councilBlocked = 0; var councilPass = 0
         val mlOk = quant.mlTested >= 50 && quant.mlAccuracy > 0.52
         var vetoed = 0
         var sumWinR = 0.0; var nWin = 0; var sumLossR = 0.0; var nLoss = 0; var lastConsec = 0
@@ -390,7 +397,7 @@ class Brain(private val c: BrainCfg) {
             else -> names.indexOf(c.mode) == m
         }
 
-        fun allowed(m: Int) = regimeOk(m) && perfOk(m)
+        fun allowed(m: Int) = regimeOk(m) && perfOk(m) && names[m] !in c.disabled
 
         fun conf(side: Int): Double {
             var s = 50.0
@@ -728,6 +735,28 @@ class Brain(private val c: BrainCfg) {
                 }
                 else if (mainNow.dir == 0) size = 0.75
             }
+            // ---- สภาระดมสมอง: 8 independent experts vote; the entry needs c.councilMin of them
+            var councilTxt = ""
+            if (cMod != -1 && c.councilMin > 0) {
+                val risk0 = abs(cl[i] - cSL)
+                val pSide = if (cDir == 1) quant.mlSeries[i] else 1 - quant.mlSeries[i]
+                val target = if (cDir == 1) listOf(if (!phUsed) lastPH else Double.NaN, pdh).filter { !it.isNaN() && it > cl[i] }.minOrNull()
+                             else listOf(if (!plUsed) lastPL else Double.NaN, pdl).filter { !it.isNaN() && it < cl[i] }.maxOrNull()
+                val votes = listOf(
+                    "เทรนด์หลัก" to (mainNow.dir == cDir || (mainNow.dir == 0 && t2 == cDir)),
+                    "โครงสร้าง H1" to (h1Struct == cDir),
+                    "Quant" to (quant.series[i] * cDir > 0.05),
+                    "ML" to (if (mlOk) pSide >= 0.55 else t1 == cDir),
+                    "ดอลลาร์" to (dollar[i] == 0.0 || dollar[i] * cDir > 0),
+                    "ที่ว่างถึงแนว" to (target == null || abs(target - cl[i]) >= risk0),
+                    "แรงยังไม่สุดทาง" to !((cDir == 1 && rsi[i] > 72) || (cDir == -1 && rsi[i] < 28)),
+                    "ช่วงลอนดอน/NY" to (hr >= 14 || hr < 1)
+                )
+                val score = votes.count { it.second }
+                councilTxt = "สภา $score/8: " + votes.joinToString(" ") { (if (it.second) "✅" else "❌") + it.first }
+                if (score < c.councilMin) { cMod = -1; councilBlocked++; skipWhy = "สภาระดมสมองโหวตแค่ $score/8 — " + votes.filter { !it.second }.joinToString(", ") { it.first } + " ไม่เห็นด้วย" }
+                else councilPass++
+            }
             if (cMod == -1 && candMod != -1) {
                 val r0 = abs(cl[i] - cSL)
                 val s1 = if (cTP1.isNaN()) cl[i] + candDir * r0 * c.tp1R else cTP1
@@ -747,7 +776,8 @@ class Brain(private val c: BrainCfg) {
                 events.add(BrainEvent(t, "ENTRY", cDir, names[cMod], cl[i], tSL, tTP1, tTP2, tLot, 0.0,
                     "%s %s @%.2f SL %.2f TP1 %.2f TP2 %.2f lot %.2f".format(
                         if (cDir == 1) "BUY" else "SELL", names[cMod], cl[i], tSL, tTP1, tTP2, tLot) +
-                        (if (mainNow.dir != 0 && mainNow.dir != cDir) " · สวนเทรนด์หลัก (ครึ่งขนาด)" else " · เทรนด์หลัก: ${mainNow.th}"),
+                        (if (mainNow.dir != 0 && mainNow.dir != cDir) " · สวนเทรนด์หลัก (ครึ่งขนาด)" else " · เทรนด์หลัก: ${mainNow.th}") +
+                        (if (councilTxt.isNotEmpty()) "\n$councilTxt" else ""),
                     size))
             }
         }
@@ -796,6 +826,6 @@ class Brain(private val c: BrainCfg) {
             (if (c.compound) equity else c.balance) * c.riskPct / 100, regDir, newsBlock,
             quant, Zones.map(cs, atr), cs.subList(from, n), e20.copyOfRange(from, n), e50.copyOfRange(from, n),
             from, riskDyn, why.toString(), vetoed, sumWinR, sumLossR, halted,
-            mainNow, exhNow, mainWhy, trendBlocked, counterTrades)
+            mainNow, exhNow, mainWhy, trendBlocked, counterTrades, councilBlocked, councilPass)
     }
 }
