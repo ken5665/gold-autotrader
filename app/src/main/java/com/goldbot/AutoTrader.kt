@@ -596,6 +596,9 @@ object AutoTrader {
         Thread.sleep(1500)
         snap(ctx, "2 แท็บกราฟ")
         val info = waitFor("chart_info")?.text?.toString() ?: ""
+        // MT5 writes the session state under the symbol (seen on the user's phone: "ตลาดซื้อขายปิด") — holidays included
+        if (Regex("ตลาดซื้อขายปิด|ตลาดปิด|market closed|trade disabled", RegexOption.IGNORE_CASE).containsMatchIn(info))
+            return "⏸️ ไม่เปิดออเดอร์: MT5 แจ้งว่าตลาดทองปิดอยู่ (วันหยุด/นอกเวลาโบรก)"
         // each broker names gold differently (XAUUSD, GOLD, GOLD.wis, XAUUSDm …): use whatever gold chart is open
         val chartSym = info.trim().lines().firstOrNull()?.substringBefore('▾')?.trim()?.substringBefore(' ') ?: ""
         if (!isGold(chartSym)) return "❌ กราฟที่เปิดใน MT5 คือ \"$chartSym\" ไม่ใช่ทองคำ — เปิดกราฟทองคำ (XAUUSD / GOLD) ค้างไว้"
