@@ -10,7 +10,11 @@ import kotlin.math.abs
 /** One open position as MT5's Trade tab shows it. */
 data class Mt5Pos(val symbol: String, val side: Int, val lot: Double, val open: Double, val now: Double, val profit: Double, val row: String, val sl: Double = -1.0)
 data class Mt5Account(val balance: Double, val equity: Double, val free: Double, val raw: String)
-data class Mt5Quote(val bid: Double, val ask: Double) { val spreadPts get() = Math.round((ask - bid) * 100).toInt() }
+/** bid/ask may be NaN: MT5 draws the price itself (no text), but the spread is a plain text field. */
+data class Mt5Quote(val bid: Double, val ask: Double, val spreadRaw: Int = -1) {
+    val spreadPts get() = if (spreadRaw >= 0) spreadRaw else Math.round((ask - bid) * 100).toInt()
+    val hasPrice get() = !bid.isNaN() && !ask.isNaN()
+}
 
 /**
  * Reads and operates MT5's Trade and Quotes tabs through the accessibility service.
@@ -84,7 +88,18 @@ object Mt5 {
 
     // ------------------------------------------------------------------ reading
     /** Trade tab header: balance / equity / free margin, matched by label text (Thai or English). */
+    /** true when the last read showed Balance and Equity both 0.00 (empty account / not logged in). */
+    @Volatile var lastZero = false
+
     fun readAccount(): Mt5Account? {
+        lastZero = false
+        // MT5 build seen on the user's phone: TextViews with ids balance / equity / margin_free
+        val bi = num(find("balance")?.text?.toString()); val ei = num(find("equity")?.text?.toString())
+        if (bi != null || ei != null) {
+            val fi = num(find("margin_free")?.text?.toString())
+            if ((bi ?: 0.0) <= 0 && (ei ?: 0.0) <= 0) { lastZero = true; return null }   // never feed a 0 balance into risk/breaker maths
+            return Mt5Account(bi ?: ei!!, ei ?: bi!!, fi ?: -1.0, "ids")
+        }
         val ns = nodes().map { label(it) }
         fun after(re: Regex): Double? {
             for (i in ns.indices) if (re.containsMatchIn(ns[i])) {
@@ -95,8 +110,9 @@ object Mt5 {
         }
         val bal = after(Regex("balance|ยอดเงิน|ยอดคงเหลือ|เงินคงเหลือ|ยอดบัญชี", RegexOption.IGNORE_CASE))
         val eq = after(Regex("equity|อิควิตี้|มูลค่าสุทธิ|ส่วนของเจ้าของ|ทุนสุทธิ", RegexOption.IGNORE_CASE))
-        val free = after(Regex("free margin|มาร์จิ้นว่าง|มาร์จิ้นอิสระ|มาร์จิ้นที่ใช้ได้|มาร์จิ้นคงเหลือ|มาร์จิ้นฟรี", RegexOption.IGNORE_CASE))
+        val free = after(Regex("free margin|หลักประกันที่เหลือ|มาร์จิ้นว่าง|มาร์จิ้นอิสระ|มาร์จิ้นที่ใช้ได้|มาร์จิ้นคงเหลือ|มาร์จิ้นฟรี", RegexOption.IGNORE_CASE))
         if (bal == null && eq == null) return null
+        if ((bal ?: 0.0) <= 0 && (eq ?: 0.0) <= 0) { lastZero = true; return null }
         return Mt5Account(bal ?: eq!!, eq ?: bal!!, free ?: -1.0, ns.take(30).joinToString(" | "))
     }
 
@@ -124,6 +140,14 @@ object Mt5 {
 
     /** Bid / ask of the gold symbol in the Quotes tab. */
     fun readQuote(sym: String): Mt5Quote? {
+        // Quotes rows (seen on the user's phone): symbol_view > symbolName / spreadValue; bid/ask are drawn, not text
+        root()?.findAccessibilityNodeInfosByViewId(ID + "symbol_view")?.forEach { row ->
+            val name = row.findAccessibilityNodeInfosByViewId(ID + "symbolName")?.firstOrNull()?.text?.toString() ?: return@forEach
+            if (!name.startsWith(sym, true) && !GOLD.containsMatchIn(name)) return@forEach
+            val spr = num(row.findAccessibilityNodeInfosByViewId(ID + "spreadValue")?.firstOrNull()?.text?.toString())?.toInt() ?: -1
+            val ps = nodes(row).mapNotNull { num(label(it)) }.filter { it > 100 }
+            return if (ps.size >= 2) Mt5Quote(minOf(ps[0], ps[1]), maxOf(ps[0], ps[1]), spr) else if (spr >= 0) Mt5Quote(Double.NaN, Double.NaN, spr) else null
+        }
         val n = nodes().firstOrNull { label(it).startsWith(sym, true) } ?: nodes().firstOrNull { GOLD.containsMatchIn(label(it)) } ?: return null
         var row: AccessibilityNodeInfo? = n.parent
         for (k in 0 until 3) {
@@ -153,11 +177,11 @@ object Mt5 {
         val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
         val b = SignalService.lastBrain
         val ref = b?.let { it.price + p.getFloat("broker_off", 0f) }
-        if (q != null && q.spreadPts in 1..600 && (ref == null || abs(q.bid - ref) < ref * 0.02)) {
+        if (q != null && q.spreadPts in 1..600 && (!q.hasPrice || ref == null || abs(q.bid - ref) < ref * 0.02)) {
             val hist = (p.getString("spreads", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }
             val med = hist.sorted().getOrNull(hist.size / 2) ?: 30
             p.edit().putString("spreads", (hist + q.spreadPts).takeLast(30).joinToString(",")).putInt("spread_last", q.spreadPts).apply()
-            if (b != null && System.currentTimeMillis() - b.lastTime < 20 * 60_000L) p.edit().putFloat("broker_off", ((q.bid + q.ask) / 2 - b.price).toFloat()).apply()
+            if (q.hasPrice && b != null && System.currentTimeMillis() - b.lastTime < 20 * 60_000L) p.edit().putFloat("broker_off", ((q.bid + q.ask) / 2 - b.price).toFloat()).apply()
             val max = maxOf(60, med * 3)
             if (q.spreadPts > max) return "⏭️ ข้าม: สเปรดกว้างผิดปกติ ${q.spreadPts} จุด (ปกติ ~$med) — มักเกิดช่วงข่าว/ตลาดเปลี่ยนวัน"
         }
@@ -178,7 +202,7 @@ object Mt5 {
         if (withQuote) { tab("bottom_bar_quotes"); snap("แท็บราคา"); q = readQuote(AutoTrader.symbol(ctx)) }
         tab("bottom_bar_chart")
         keepTrail(ctx)
-        return Snapshot(acc, pos, q, if (acc == null && pos.isEmpty()) "อ่านแท็บเทรดไม่ได้ (ดูผลสแกน)" else null)
+        return Snapshot(acc, pos, q, if (acc == null && pos.isEmpty()) (if (lastZero) "บัญชีใน MT5 ยอด 0.00 (ไม่มีเงิน/ยังไม่ได้ล็อกอินบัญชีที่ใช้เทรด)" else "อ่านแท็บเทรดไม่ได้ (ดูผลสแกน)") else null)
     }
 
     private fun openPositionSheet(p: Mt5Pos): Boolean {
@@ -260,9 +284,10 @@ object Mt5 {
         tab("bottom_bar_quotes"); snap("4 แท็บราคา")
         val q = readQuote(AutoTrader.symbol(ctx))
         tab("bottom_bar_chart"); keepTrail(ctx)
-        return "🧪 อ่าน MT5:\nบัญชี: " + (acc?.let { "ยอด %.2f · Equity %.2f · มาร์จิ้นว่าง %.2f".format(it.balance, it.equity, it.free) } ?: "อ่านไม่ได้") +
+        val zero = lastZero
+        return "🧪 อ่าน MT5:\nบัญชี: " + (acc?.let { "ยอด %.2f · Equity %.2f · มาร์จิ้นว่าง %.2f".format(it.balance, it.equity, it.free) } ?: if (zero) "ยอด 0.00 ⚠️ บัญชีนี้ไม่มีเงิน/ยังไม่ได้ล็อกอินบัญชีที่ใช้เทรด" else "อ่านไม่ได้") +
             "\nไม้ที่เปิด: " + (if (pos.isEmpty()) "ไม่มี / อ่านไม่ได้" else pos.joinToString("\n") { "${if (it.side == 1) "BUY" else "SELL"} ${it.lot} @${it.open} → ${it.now} กำไร ${it.profit}" }) +
-            "\nราคา: " + (q?.let { "Bid %.2f Ask %.2f สเปรด %d จุด".format(it.bid, it.ask, it.spreadPts) } ?: "อ่านไม่ได้") +
+            "\nราคา: " + (q?.let { if (it.hasPrice) "Bid %.2f Ask %.2f สเปรด %d จุด".format(it.bid, it.ask, it.spreadPts) else "สเปรด ${it.spreadPts} จุด (ราคา MT5 วาดเป็นภาพ ใช้ราคาจาก Binance+ส่วนต่างแทน)" } ?: "อ่านไม่ได้ (ไม่เจอแถว ${AutoTrader.symbol(ctx)} ในแท็บราคา)") +
             "\n(ไม่ได้กดซื้อขายหรือแก้ไขอะไร) กด \"แชร์ผลหน้าจอ\" ส่งให้ผมดูเพื่อปรับให้แม่น"
     }
 }

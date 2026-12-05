@@ -107,9 +107,11 @@ object Manager {
         snap.account?.let { AutoTrader.recordEquity(ctx, it.balance); p.edit().putFloat("mt5_equity", it.equity.toFloat()).putLong("mt5_at", now).apply() }
         snap.quote?.let { q ->
             p.edit().putInt("spread_last", q.spreadPts).apply()
-            SignalService.lastBrain?.let { b -> if (now - b.lastTime < 20 * 60_000L) p.edit().putFloat("broker_off", ((q.bid + q.ask) / 2 - b.price).toFloat()).apply() }
+            SignalService.lastBrain?.let { b -> if (q.hasPrice && now - b.lastTime < 20 * 60_000L) p.edit().putFloat("broker_off", ((q.bid + q.ask) / 2 - b.price).toFloat()).apply() }
         }
         val gold = snap.positions.filter { AutoTrader.isGold(it.symbol) }
+        // MT5 draws Quotes prices as images, but an open position shows the current price as text: use it for the offset
+        gold.firstOrNull { it.now > 100 }?.let { g -> SignalService.lastBrain?.let { b -> if (now - b.lastTime < 20 * 60_000L && kotlin.math.abs(g.now - b.price) < b.price * 0.02) p.edit().putFloat("broker_off", (g.now - b.price).toFloat()).apply() } }
         val list = tracked(ctx)
         val still = ArrayList<Tracked>(); val closed = ArrayList<Tracked>()
         for (t in list) {
