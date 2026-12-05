@@ -199,6 +199,10 @@ class MainActivity : Activity() {
                 } catch (e: Exception) { ui.post { toast("ดึงราคาไม่ได้") } }
             }.start()
         })
+        at.addView(button("🧪 ทดสอบอ่าน MT5: ยอดเงิน · ไม้ที่เปิด · สเปรด (ไม่ซื้อขาย)") {
+            toast("กำลังอ่าน MT5… อย่าแตะจอ 20 วินาที")
+            AutoTrader.runExclusive { val res = Mt5.diag(applicationContext); runOnUiThread { toast(res.take(300)); AutoTrader.logExternal(applicationContext, res) } }
+        })
         at.addView(button("แชร์ผลหน้าจอหลังทดสอบ (ส่งให้ Claude)") { shareScan() })
         autoTv = text("", 12f, TXT)
         at.addView(autoTv)

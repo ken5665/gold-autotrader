@@ -42,6 +42,11 @@ object AutoTrader {
     private const val ID = "$PKG:id/"
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var pendingRunner: TradeReq? = null
+    /** Every MT5 automation (orders, closing, stop moves, syncing) runs one at a time on this worker. */
+    fun runExclusive(task: () -> Unit) = worker.execute(task)
+    fun logExternal(ctx: Context, s: String) = log(ctx, s)
+    /** A gold position the user opened by hand in MT5 on the other side (seen at the last sync). */
+    private fun manualOpposite(ctx: Context, side: Int) = (prefs(ctx).getString("manual_sides", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.contains(-side)
     /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio. */
     const val MAX_MINLOT_LOSS = 0.30
     /** SL distance limits in price units (gold: 1.00 = 100 points). */
@@ -182,7 +187,7 @@ object AutoTrader {
         val room = SignalService.lastLiq?.room(r.side) ?: Double.NaN
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
-            lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side), gate(ctx),
+            lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side) || manualOpposite(ctx, r.side), gate(ctx),
             dayPnl(ctx), st.targetUsd())
     }
 
@@ -525,6 +530,13 @@ object AutoTrader {
         walk(root())
         pendingRunner = runner
         val bad = said.any { t -> listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid", "not enough", "no money", "market closed", "off quotes", "requote").any { t.contains(it, true) } }
+        if (!bad) {
+            // hand the new position to the live manager (break-even at TP1, trailing, close before news)
+            val off = prefs(ctx).getFloat("broker_off", 0f).toDouble()
+            val entry = if (r.paxgPrices) r.entry + off else r.entry
+            val beDist = if (r.leg == 2 && !r.tp1.isNaN()) maxOf(abs(r.tp1 - r.entry), slDist * 0.6) else slDist
+            Manager.track(ctx, r.side, lot, entry, slDist, tpDist, beDist, r.leg, r.source)
+        }
         back()
         return if (bad) "⚠️ กดส่งแล้วแต่ MT5 แจ้งว่า: ${said.joinToString(" / ")}\n$summary — เช็คในแท็บ Trade"
         else "✅ ส่งคำสั่งแล้ว: $summary" + (if (said.isNotEmpty()) "\nMT5: ${said.joinToString(" / ")}" else "") +
@@ -555,6 +567,8 @@ object AutoTrader {
         }
         snap(ctx, "1 เปิด MT5")
         if (root() == null) return "❌ เปิด MT5 ไม่ขึ้น (จอล็อกอยู่?) — ตั้งล็อกจอเป็น 'ไม่มี' ตอนให้บอทเทรด"
+        // 1b) real positions + spread straight from MT5 before every new order
+        if (!dry) Mt5.preEntry(ctx, r.side, r.leg)?.let { return it }
 
         // 2) go back to the main tabs, then the chart tab
         var tries = 0

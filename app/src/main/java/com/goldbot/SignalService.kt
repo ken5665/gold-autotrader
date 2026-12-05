@@ -318,6 +318,7 @@ class SignalService : Service() {
             try { News.refresh(this) } catch (_: Exception) {}
             try { newsWatch(this) } catch (_: Exception) {}
             try { TgBot.poll(this) } catch (_: Exception) {}
+            try { Manager.tick(this) } catch (_: Exception) {}
             try {
                 if (goldMarketOpen()) {
                     checkOnce(this, notifyNew = true)

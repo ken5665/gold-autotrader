@@ -428,7 +428,7 @@ object NewsBrain {
             if (dn != null) sb.append("• สต็อปฝั่งล่าง: ${dn.first} ${px(dn.second)}\n")
         }
         sb.append("\n🤖 บอทจะทำอะไร\n• หยุดเปิดไม้ใหม่ 30 นาทีก่อน–หลังข่าว\n")
-        sb.append(if (hasPos) "• มีไม้ค้างอยู่ → ไม้จากสมองบอทจะปิดก่อนข่าว (ไม้ที่เปิดเองใน MT5 ให้ตัดสินใจเอง)\n" else "• ตอนนี้ไม่มีไม้ค้าง ✅\n")
+        sb.append("• ไม้ที่บอทเปิดใน MT5 จะถูกปิดอัตโนมัติก่อนข่าว 20 นาที (ไม้ที่คุณเปิดเอง ให้ตัดสินใจเอง)\n")
         sb.append("• หลังข่าว 15 นาที จะส่งสรุปว่าราคาตอบสนองยังไง แล้วค่อยหาจังหวะตามสไตล์ \"ขึ้นไม่พ้นแล้วตบลง\"\n")
         sb.append("• เทรนด์หลักตอนนี้: ${main.th}")
         return sb.toString()
@@ -493,5 +493,77 @@ object NewsBrain {
             "• ${hhmm(e.t)} น. ${i.th} (คาด ${e.forecast.ifBlank { "—" }} / ก่อน ${e.previous.ifBlank { "—" }})\n  งดเทรด ${hhmm(e.t - 30 * 60_000L)}–${hhmm(e.t + 30 * 60_000L)} น. · " +
                 when (i.usdUp) { 1 -> "สูงกว่าคาด = ทองลง"; -1 -> "สูงกว่าคาด = ทองขึ้น"; else -> "ดูน้ำเสียง Fed" }
         }
+    }
+}
+
+/** A position the bot opened in MT5 (broker prices). beAt = price where the stop moves to break-even. */
+data class Tracked(
+    val id: Long, val side: Int, val lot: Double, val entry: Double, val sl: Double, val tp: Double,
+    val risk: Double, val beAt: Double, val leg: Int, val src: String, val t: Long, val balAtOpen: Double,
+    val be: Boolean = false, val lastMod: Long = 0L
+)
+data class MAction(val kind: String, val sl: Double = 0.0, val why: String = "")   // kind: close | sl | gone
+
+/**
+ * Live management of the bot's own positions:
+ * 1) high-impact USD news within 20 min → close (gold can jump 300–700 points and skip the stop)
+ * 2) price reached TP1 (or +1R for a single order) → stop to entry + 30 points (covers the spread)
+ * 3) after break-even, every further 1R locks in more (stop trails 1R behind price, only tightens, at most every 10 min)
+ * 4) price beyond the stop or target → MT5 has probably closed it: check the Trade tab
+ */
+object ManageRules {
+    fun decide(p: Tracked, price: Double, newsMin: Long?, now: Long): MAction? {
+        if (price <= 0) return null
+        if (newsMin != null && newsMin in 0..20) return MAction("close", why = "ข่าวแรง USD ในอีก $newsMin นาที")
+        if (p.side * (price - p.sl) <= 0 || p.side * (price - p.tp) >= 0) return MAction("gone", why = "ราคาแตะ SL/TP แล้ว")
+        val prog = p.side * (price - p.entry)
+        if (!p.be && p.side * (price - p.beAt) >= 0) {
+            val ns = p.entry + p.side * 0.30
+            if (p.side * (ns - p.sl) > 0) return MAction("sl", ns, "ถึง TP1 แล้ว เลื่อน SL บังทุน (ไม้นี้ไม่ขาดทุนแล้ว)")
+        }
+        if (p.be && p.risk > 0 && prog >= 2 * p.risk && now - p.lastMod > 10 * 60_000L) {
+            val ns = price - p.side * p.risk
+            if (p.side * (ns - p.sl) >= 0.3 * p.risk) return MAction("sl", ns, "ราคาวิ่ง +%.1fR ล็อกกำไรเพิ่ม".format(prog / p.risk))
+        }
+        return null
+    }
+}
+
+/** One closed trade in the journal. */
+data class JTrade(val t0: Long, val t1: Long, val side: Int, val lot: Double, val src: String, val pnl: Double, val r: Double)
+
+object Journal {
+    fun week(list: List<JTrade>, now: Long) = list.filter { now - it.t1 < 7 * 86_400_000L }
+
+    fun stats(list: List<JTrade>, title: String): String {
+        if (list.isEmpty()) return "$title\nยังไม่มีไม้ที่ปิดแล้ว"
+        val w = list.filter { it.pnl > 0 }; val l = list.filter { it.pnl <= 0 }
+        val pf = if (l.sumOf { -it.pnl } > 0) w.sumOf { it.pnl } / l.sumOf { -it.pnl } else Double.POSITIVE_INFINITY
+        val sb = StringBuilder(title).append('\n')
+        sb.append("ไม้ทั้งหมด %d · ชนะ %d (%.0f%%) · แพ้ %d\n".format(list.size, w.size, w.size * 100.0 / list.size, l.size))
+        sb.append("กำไรสุทธิ %+.2f USD · เฉลี่ย %+.2fR/ไม้ · Profit factor %s\n".format(list.sumOf { it.pnl }, list.map { it.r }.average(), if (pf.isInfinite()) "∞" else "%.2f".format(pf)))
+        sb.append("ไม้ที่ดีที่สุด %+.2f · แย่ที่สุด %+.2f\n".format(list.maxOf { it.pnl }, list.minOf { it.pnl }))
+        list.groupBy { it.src.substringBefore(' ') }.forEach { (s, ts) -> sb.append("• %s: %d ไม้ %+.2f USD (ชนะ %.0f%%)\n".format(s, ts.size, ts.sumOf { it.pnl }, ts.count { it.pnl > 0 } * 100.0 / ts.size)) }
+        var streak = 0; var worst = 0
+        for (t in list.sortedBy { it.t1 }) { streak = if (t.pnl <= 0) streak + 1 else 0; worst = maxOf(worst, streak) }
+        sb.append("แพ้ติดกันสูงสุด $worst ไม้")
+        return sb.toString()
+    }
+
+    /** Plain-language coaching from the numbers (used when there is no AI key, and as context for the AI). */
+    fun coach(list: List<JTrade>): String {
+        if (list.size < 3) return "ข้อมูลยังน้อย (ไม่ถึง 3 ไม้) — ยังสรุปบทเรียนไม่ได้"
+        val tips = ArrayList<String>()
+        val bySrc = list.groupBy { it.src.substringBefore(' ') }
+        bySrc.filter { (_, ts) -> ts.size >= 3 && ts.sumOf { it.pnl } < 0 }.forEach { (s, _) -> tips.add("• แหล่ง $s ขาดทุนรวม — พิจารณาหยุดตามแหล่งนี้ชั่วคราว") }
+        val avgW = list.filter { it.pnl > 0 }.map { it.r }.average().takeIf { !it.isNaN() } ?: 0.0
+        val avgL = list.filter { it.pnl <= 0 }.map { -it.r }.average().takeIf { !it.isNaN() } ?: 0.0
+        if (avgW < avgL) tips.add("• กำไรเฉลี่ย %.2fR น้อยกว่าขาดทุนเฉลี่ย %.2fR — ปล่อยไม้กำไรให้วิ่งนานขึ้น อย่าปิดเร็ว".format(avgW, avgL))
+        val win = list.count { it.pnl > 0 } * 1.0 / list.size
+        if (win < 0.4) tips.add("• ชนะแค่ %.0f%% — คัดไม้ให้น้อยลง เข้าเฉพาะที่เช็คลิสต์ผ่านครบ".format(win * 100))
+        val night = list.count { Session.hour(it.t0) in 0..7 }
+        if (night > 0) tips.add("• มี $night ไม้ที่เปิดนอกเวลา 08:00–00:00")
+        if (tips.isEmpty()) tips.add("• ตัวเลขสัปดาห์นี้ดี — ทำแบบเดิม อย่าเพิ่มล็อตเร็วเกินไป")
+        return tips.joinToString("\n")
     }
 }

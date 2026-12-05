@@ -84,6 +84,12 @@ object TgBot {
                 }.start()
                 continue
             }
+            when (cmd) {
+                "/positions", "/pos" -> { AutoTrader.runExclusive { send(ctx, Manager.syncNow(ctx) + "\n" + Manager.status(ctx)) }; send(ctx, "🔄 กำลังเปิด MT5 อ่านไม้และยอดเงินจริง…"); continue }
+                "/closeall" -> { AutoTrader.runExclusive { send(ctx, Mt5.closeAll(ctx, setOf(1, -1), "สั่งปิดจาก Telegram")); Manager.syncNow(ctx) }; send(ctx, "🛑 กำลังปิดไม้ทองทั้งหมดใน MT5…"); continue }
+                "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") + "\n\n🧑‍🏫 " + Journal.coach(j)); continue }
+                "/mt5" -> { AutoTrader.runExclusive { send(ctx, Mt5.diag(ctx)) }; send(ctx, "🧪 กำลังทดสอบอ่าน MT5 (ไม่กดซื้อขาย)…"); continue }
+            }
             if (cmd == "/ai_reset") { AiBrain.clearHistory(ctx); send(ctx, "🧠 ล้างความจำบทสนทนาแล้ว"); continue }
             val reply = (if (cmd == "/calc") MoneyCalc.command(text.substringAfter(' ', ""), Store(ctx).contract)
                 else if (cmd == "/target") target(ctx, text.substringAfter(' ', "").trim())
@@ -113,14 +119,14 @@ object TgBot {
                 if (g != null) "🔒 ยังเปิดเงินจริงไม่ได้: $g"
                 else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)" }
             }
-            "/status" -> "📊 สถานะ\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
+            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
                 " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
             "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
             "/plan" -> "🗺️ แผนเทรดตอนนี้\n" + SignalService.planText(ctx)
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }
