@@ -40,7 +40,9 @@ data class TradeReq(
 object AutoTrader {
     private const val PKG = "net.metaquotes.metatrader5"
     private const val ID = "$PKG:id/"
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS, java.util.concurrent.LinkedBlockingQueue())
+    /** True while the bot itself is driving MT5 (so screen events are not mistaken for the user). */
+    fun busy() = worker.activeCount > 0 || worker.queue.isNotEmpty()
     @Volatile private var pendingRunner: TradeReq? = null
     /** Every MT5 automation (orders, closing, stop moves, syncing) runs one at a time on this worker. */
     fun runExclusive(task: () -> Unit) = worker.execute(task)
@@ -138,14 +140,22 @@ object AutoTrader {
         val ds = p.getFloat("eq_day_start", 0f).toDouble()
         val ws = p.getFloat("eq_week_start", 0f).toDouble()
         val pk = p.getFloat("eq_peak", 0f).toDouble()
-        if (pk > 0 && eq < pk * 0.85) { p.edit().putBoolean("hard_halt", true).apply(); return "🛑 พอร์ตลด 15% จากจุดสูงสุด — หยุดทั้งระบบ" }
+        if (pk > 0 && eq < pk * 0.85) { p.edit().putBoolean("hard_halt", true).putLong("halt_at", System.currentTimeMillis()).apply(); return "🛑 พอร์ตลด 15% จากจุดสูงสุด — หยุดทั้งระบบ" }
         if (ws > 0 && eq < ws * 0.95) return "⏸️ ขาดทุนสัปดาห์นี้เกิน 5% — พักถึงสัปดาห์หน้า"
         if (ds > 0 && eq < ds * 0.98) return "⏸️ ขาดทุนวันนี้เกิน 2% — พักถึงพรุ่งนี้"
         return null
     }
 
-    fun resumeAfterHalt(ctx: Context) = prefs(ctx).edit().putBoolean("hard_halt", false).putBoolean("half_size", true)
-        .putFloat("eq_peak", Store(ctx).balance.toFloat()).apply()
+    /** /start after the −15% stop: only after a 12-hour cool-down (no restarting in the heat of the moment). */
+    fun resumeAfterHalt(ctx: Context): String? {
+        val p = prefs(ctx)
+        if (!p.getBoolean("hard_halt", false)) return null
+        val left = 12 * 3600_000L - (System.currentTimeMillis() - p.getLong("halt_at", 0))
+        if (left > 0) return "🧊 ช่วงพักใจหลังพอร์ตลด 15% — เริ่มใหม่ได้ในอีก ${left / 3600_000L} ชม. ${(left / 60_000L) % 60} นาที"
+        p.edit().putBoolean("hard_halt", false).putBoolean("half_size", true)
+            .putFloat("eq_peak", Store(ctx).balance.toFloat()).apply()
+        return null
+    }
 
     fun isDemo(ctx: Context) = prefs(ctx).getBoolean("is_demo", false)
     fun setDemo(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("is_demo", v).apply()

@@ -284,6 +284,7 @@ class MainActivity : Activity() {
         val cs = field(set, "ขนาดสัญญา 1 lot (ออนซ์, ปกติ 100)", st.contract)
         set.addView(button("บันทึกค่า") {
             st.riskPct = risk.text.toString().toDoubleOrNull() ?: st.riskPct
+            st.riskPendingText().takeIf { it.isNotEmpty() }?.let { toast(it) }
             st.tp1R = tp1.text.toString().toDoubleOrNull() ?: st.tp1R
             st.tp2R = tp2.text.toString().toDoubleOrNull() ?: st.tp2R
             st.maxDayR = dayR.text.toString().toDoubleOrNull() ?: st.maxDayR

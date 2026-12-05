@@ -57,8 +57,16 @@ object Manager {
         val p = prefs(ctx); val now = System.currentTimeMillis()
         watchdog(ctx, now)
         weekly(ctx, now)
+        if (busy || AutoTrader.busy()) return
         val list = tracked(ctx)
-        if (list.isEmpty() || busy) return
+        // strict mode: look for hand-opened trades shortly after the user leaves MT5, and every 2 hours anyway
+        if (list.isEmpty()) {
+            val u = ScreenService.userMt5At; val ls = p.getLong("last_sync", 0)
+            val userWasInMt5 = strict(ctx) && u > ls && now - u > 90_000L && ScreenService.lastPackage != "net.metaquotes.metatrader5"
+            val periodic = strict(ctx) && now - ls > 2 * 3600_000L
+            if (userWasInMt5 || periodic || now > p.getLong("sync_due", Long.MAX_VALUE)) run(ctx) { syncNow(ctx) }
+            return
+        }
         val r = SignalService.lastBrain ?: return
         if (now - r.lastTime > 20 * 60_000L) return                     // stale price: do not act on it
         val price = r.price + p.getFloat("broker_off", 0f)
@@ -112,8 +120,10 @@ object Manager {
         }
         save(ctx, still)
         // manual positions = gold positions the bot did not open → the bot must never trade against them
-        val manual = gold.filter { g -> list.none { it.side == g.side } }.map { it.side }.distinct()
+        val manualPos = gold.filter { g -> list.none { it.side == g.side } }
+        val manual = manualPos.map { it.side }.distinct()
         p.edit().putString("manual_sides", manual.joinToString(",")).apply()
+        policeManual(ctx, manualPos, still.map { it.side }.toSet(), snap.account?.balance ?: Store(ctx).balance, now)
         if (closed.isNotEmpty()) {
             val bal = snap.account?.balance ?: Store(ctx).balance
             val totalLot = closed.sumOf { it.lot }
@@ -128,6 +138,95 @@ object Manager {
                 (if (manual.isNotEmpty()) "\nℹ️ พบไม้ทองที่คุณเปิดเองค้างอยู่ — บอทจะไม่เปิดสวน" else ""))
         }
         return "✅ ซิงก์ MT5 แล้ว: ยอด " + (snap.account?.let { "%.2f".format(it.balance) } ?: "?") + " · ไม้ทอง ${gold.size} ไม้" + (snap.quote?.let { " · สเปรด ${it.spreadPts} จุด" } ?: "")
+    }
+
+    // ------------------------------------------------------------------ strict mode (โหมดคุมเข้ม)
+    fun strict(ctx: Context): Boolean {
+        val p = prefs(ctx); val off = p.getLong("strict_off_at", 0)
+        if (off > 0 && System.currentTimeMillis() - off >= 24 * 3600_000L) p.edit().putBoolean("strict", false).putLong("strict_off_at", 0).apply()
+        return p.getBoolean("strict", true)
+    }
+    fun strictOn(ctx: Context) = prefs(ctx).edit().putBoolean("strict", true).putLong("strict_off_at", 0).apply()
+    fun requestStrictOff(ctx: Context): String {
+        val p = prefs(ctx); if (!p.getBoolean("strict", true)) return "โหมดคุมเข้มปิดอยู่แล้ว (/strict_on เพื่อเปิด)"
+        if (p.getLong("strict_off_at", 0) == 0L) p.edit().putLong("strict_off_at", System.currentTimeMillis()).apply()
+        return "⏳ รับคำขอปิดโหมดคุมเข้มแล้ว — จะปิดจริงในอีก 24 ชั่วโมง ถ้าเปลี่ยนใจพิมพ์ /strict_on
+(ตั้งไว้แบบนี้เพื่อกันการตัดสินใจตอนอารมณ์ร้อน)"
+    }
+    fun strictStatus(ctx: Context): String {
+        val p = prefs(ctx); val st = Store(ctx); val off = p.getLong("strict_off_at", 0)
+        val j = journal(ctx); val w = Journal.week(j, System.currentTimeMillis())
+        val mine = w.filter { it.src == "MANUAL" }; val bot = w.filter { it.src != "MANUAL" }
+        return "🛡️ โหมดคุมเข้ม: " + (if (strict(ctx)) "เปิด" else "ปิด") + (if (off > 0) " (คำขอปิดจะมีผลในอีก ${maxOf(0L, (24 * 3600_000L - (System.currentTimeMillis() - off)) / 3600_000L)} ชม.)" else "") +
+            "
+
+กฎสำหรับไม้ที่คุณเปิดเอง (ผิด → เตือน แล้วปิดให้ใน 5 นาที):
+• ต้องมี SL
+• ล็อตไม่เกิน %.2f (เสี่ยง ≤2%% ที่ SL 600 จุด)
+• ห้ามเปิดภายใน 2 ชม.หลังขาดทุน
+• ห้ามเปิดสวนไม้ของบอท
+• เทรดเฉพาะ 08:00–00:00
+• ห้ามเทรดตอนเบรกขาดทุนทำงาน".format(Discipline.maxLot(st.balance, st.contract)) +
+            "
+
+📊 7 วันล่าสุด: คุณเปิดเอง ${mine.size} ไม้ %+.2f USD · บอท ${bot.size} ไม้ %+.2f USD".format(mine.sumOf { it.pnl }, bot.sumOf { it.pnl }) +
+            (st.riskPendingText().takeIf { it.isNotEmpty() }?.let { "
+$it" } ?: "") + "
+
+คำสั่ง: /strict_off (มีผลใน 24 ชม.) · /strict_on"
+    }
+
+    /** Warn about hand-opened gold trades that break the rules; close them if still broken after 5 minutes. */
+    private fun policeManual(ctx: Context, manual: List<Mt5Pos>, botSides: Set<Int>, balance: Double, now: Long) {
+        val p = prefs(ctx)
+        val known = try { JSONObject(p.getString("manual_pos", "{}")) } catch (_: Exception) { JSONObject() }
+        val st = Store(ctx)
+        val lastLoss = journal(ctx).filter { it.pnl < 0 }.maxOfOrNull { it.t1 } ?: 0L
+        val mainDir = SignalService.lastBrain?.mainTrend?.dir ?: 0
+        val halted = AutoTrader.breaker(ctx, balance) != null
+        val next = JSONObject()
+        for (m in manual) {
+            val key = "${m.side}|${m.lot}|${"%.2f".format(m.open)}"
+            val o = known.optJSONObject(key) ?: JSONObject().put("seen", now).put("deadline", 0L)
+            val seen = o.getLong("seen")
+            val viol = Discipline.check(m.side, m.lot, m.sl, seen, balance, lastLoss, mainDir, botSides, halted, st.contract)
+            val desc = "${if (m.side == 1) "BUY" else "SELL"} %.2f lot @%.2f".format(m.lot, m.open)
+            if (!known.has(key)) {
+                if (viol.isEmpty()) TgBot.send(ctx, "👀 เห็นไม้ที่คุณเปิดเอง: $desc — ผ่านกฎ ✅ บอทจะไม่เปิดสวนไม้นี้")
+                else if (strict(ctx)) {
+                    o.put("deadline", now + 5 * 60_000L)
+                    p.edit().putLong("sync_due", now + 5 * 60_000L + 20_000L).apply()
+                    TgBot.send(ctx, "🚨 โหมดคุมเข้ม: เจอไม้ที่คุณเปิดเอง $desc
+ผิดกฎ:
+" + viol.joinToString("
+") { "• $it" } +
+                        "
+
+แก้ภายใน 5 นาที (ใส่ SL / ปิดเอง) — ถ้ายังผิดกฎ บอทจะปิดไม้นี้ให้ 🛑
+หายใจลึก ๆ ไม้นี้ไม่ใช่ไม้สุดท้ายของชีวิต ตลาดเปิดทุกวัน")
+                } else TgBot.send(ctx, "⚠️ ไม้ที่คุณเปิดเอง $desc ผิดกฎ: " + viol.joinToString(" · "))
+            } else if (o.getLong("deadline") in 1..now) {
+                o.put("deadline", 0L)
+                if (viol.isNotEmpty() && strict(ctx)) {
+                    val res = Mt5.closeWhere(ctx, "โหมดคุมเข้ม") { it.side == m.side && kotlin.math.abs(it.lot - m.lot) < 1e-6 && kotlin.math.abs(it.open - m.open) < 0.05 }
+                    TgBot.send(ctx, "🛑 ครบ 5 นาที ไม้ $desc ยังผิดกฎ (" + viol.first() + ")
+$res
+ไม่เป็นไรนะครับ ปิดไม้ที่ผิดแผนได้ คือวินัยที่ดี 💪")
+                } else TgBot.send(ctx, "✅ ไม้ $desc แก้แล้ว ผ่านกฎ — ขอบคุณที่ทำตามแผน")
+            }
+            o.put("side", m.side).put("lot", m.lot).put("profit", m.profit)
+            next.put(key, o)
+        }
+        // hand-opened trades that are gone → journal (profit = last value seen in MT5)
+        known.keys().forEach { k ->
+            if (!next.has(k)) {
+                val o = known.getJSONObject(k)
+                val pnl = o.optDouble("profit", 0.0); val lot = o.optDouble("lot", 0.01)
+                addJournal(ctx, JTrade(o.optLong("seen", now), now, o.optInt("side", 1), lot, "MANUAL", pnl, pnl / (lot * st.contract * 6.0)))
+                TgBot.send(ctx, "📕 ไม้ที่คุณเปิดเองปิดแล้ว ~%+.2f USD (ค่าล่าสุดที่บอทเห็น)".format(pnl))
+            }
+        }
+        p.edit().putString("manual_pos", next.toString()).apply()
     }
 
     // ------------------------------------------------------------------ watchdog

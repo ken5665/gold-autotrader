@@ -42,7 +42,24 @@ class Store(ctx: Context) {
     /** daily profit goal in USD, 0 = automatic (1% of the portfolio) */
     var dailyTarget: Double get() = d("daily_target", 0.0); set(v) = putD("daily_target", v.coerceAtLeast(0.0))
     fun targetUsd() = if (dailyTarget > 0) dailyTarget else balance * 0.01
-    var riskPct: Double get() = d("risk", 1.0).let { if (it <= 0 || it > 5) 1.0 else it }; set(v) = putD("risk", v)
+    /**
+     * Risk per trade. Lowering it works at once; raising it waits 24 hours (a decision made in the heat of
+     * the moment has to survive a night's sleep).
+     */
+    var riskPct: Double
+        get() {
+            val pend = d("risk_pending", 0.0)
+            if (pend > 0 && System.currentTimeMillis() - p.getLong("risk_pending_at", 0) >= 24 * 3600_000L) { putD("risk", pend); putD("risk_pending", 0.0) }
+            return d("risk", 1.0).let { if (it <= 0 || it > 5) 1.0 else it }
+        }
+        set(v) {
+            val cur = d("risk", 1.0)
+            if (v > cur + 1e-9) { putD("risk_pending", v); p.edit().putLong("risk_pending_at", System.currentTimeMillis()).apply() }
+            else { putD("risk", v); putD("risk_pending", 0.0) }
+        }
+    fun riskPendingText(): String { val v = d("risk_pending", 0.0); if (v <= 0) return ""
+        val left = 24 * 3600_000L - (System.currentTimeMillis() - p.getLong("risk_pending_at", 0))
+        return "⏳ ขอเพิ่มความเสี่ยงเป็น %.1f%% — มีผลในอีก %d ชม. (กันการตัดสินใจตอนอารมณ์ร้อน)".format(v, maxOf(0L, left / 3600_000L)) }
     var tp1R: Double get() = d("tp1R", 1.0); set(v) = putD("tp1R", v)
     var tp2R: Double get() = d("tp2R", 2.0); set(v) = putD("tp2R", v)
     /** Gold: 1 lot = 100 oz. Values outside 1..1000 are treated as a typo and reset to 100. */

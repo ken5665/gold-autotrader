@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 class ScreenService : AccessibilityService() {
 
     companion object {
+        @Volatile var userMt5At = 0L
         @Volatile var instance: ScreenService? = null
         var lastPackage: String = ""
 
@@ -29,7 +30,11 @@ class ScreenService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        event?.packageName?.let { lastPackage = it.toString() }
+        event?.packageName?.let {
+            lastPackage = it.toString()
+            // the user (not the bot) is in MT5: remember it, so the strict mode checks for hand-opened trades afterwards
+            if (lastPackage == "net.metaquotes.metatrader5" && !AutoTrader.busy()) userMt5At = System.currentTimeMillis()
+        }
     }
 
     override fun onInterrupt() {}

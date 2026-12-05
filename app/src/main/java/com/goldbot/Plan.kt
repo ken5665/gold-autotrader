@@ -567,3 +567,27 @@ object Journal {
         return tips.joinToString("\n")
     }
 }
+
+/**
+ * "โหมดคุมเข้ม": rules for gold positions the user opened by hand. Each returned line is a broken rule;
+ * an empty list means the trade is within the plan. sl: −1 unknown (MT5 row did not show it), 0 none, >0 price.
+ */
+object Discipline {
+    /** Largest lot that risks ≤ 2% of the account with a 600-point stop (never below the 0.01 minimum). */
+    fun maxLot(balance: Double, contract: Double = 100.0): Double = maxOf(0.01, Math.floor(balance * 0.02 / (6.0 * contract) / 0.01) * 0.01)
+
+    fun check(side: Int, lot: Double, sl: Double, seenAt: Long, balance: Double, lastLossAt: Long, mainDir: Int,
+              botSides: Set<Int>, halted: Boolean, contract: Double = 100.0): List<String> {
+        val out = ArrayList<String>()
+        if (sl == 0.0) out.add("ไม่มี SL — ข่าวเดียวพอร์ตหายได้")
+        val ml = maxLot(balance, contract)
+        if (lot > ml + 1e-9) out.add("ล็อต %.2f เกินพอร์ต (พอร์ต $%.0f ควรไม่เกิน %.2f)".format(lot, balance, ml))
+        val revenge = lastLossAt > 0 && seenAt - lastLossAt in 0..2 * 3600_000L
+        if (revenge) out.add("เปิดภายใน 2 ชั่วโมงหลังขาดทุน — สัญญาณเทรดเอาคืน")
+        if (revenge && mainDir != 0 && side == -mainDir) out.add("สวนเทรนด์หลักตอนเพิ่งขาดทุน")
+        if (-side in botSides) out.add("สวนไม้ที่บอทถืออยู่ — เปิดสวนกันเองแบบที่ทำพอร์ตแตกครั้งก่อน")
+        if (!Session.open(seenAt)) out.add("นอกเวลาเทรด 08:00–00:00 ที่ตั้งไว้")
+        if (halted) out.add("เบรกขาดทุนประจำวัน/สัปดาห์ทำงานอยู่ — วันนี้ควรพัก")
+        return out
+    }
+}

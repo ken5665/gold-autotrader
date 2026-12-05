@@ -8,7 +8,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.abs
 
 /** One open position as MT5's Trade tab shows it. */
-data class Mt5Pos(val symbol: String, val side: Int, val lot: Double, val open: Double, val now: Double, val profit: Double, val row: String)
+data class Mt5Pos(val symbol: String, val side: Int, val lot: Double, val open: Double, val now: Double, val profit: Double, val row: String, val sl: Double = -1.0)
 data class Mt5Account(val balance: Double, val equity: Double, val free: Double, val raw: String)
 data class Mt5Quote(val bid: Double, val ask: Double) { val spreadPts get() = Math.round((ask - bid) * 100).toInt() }
 
@@ -112,10 +112,12 @@ object Mt5 {
             var row: AccessibilityNodeInfo? = n.parent
             var texts = emptyList<String>()
             for (k in 0 until 3) { if (row == null) break; texts = nodes(row).map { label(it) }; if (texts.size >= 3) break; row = row.parent }
-            val nums = texts.filter { it != t }.flatMap { s -> Regex("-?[0-9][0-9\\s\\u00a0\\u2009,]*\\.?[0-9]*").findAll(s.replace('−', '-')).map { num(it.value) }.filterNotNull() }
+            val slRe = Regex("(?:S/L|SL|หยุดขาดทุน|ตัดขาดทุน)\\s*:?\\s*(-?[0-9][0-9\\s\\u00a0\\u2009,]*\\.?[0-9]*)", RegexOption.IGNORE_CASE)
+            val sl = texts.firstNotNullOfOrNull { s -> slRe.find(s)?.groupValues?.get(1)?.let { num(it) } } ?: -1.0
+            val nums = texts.filter { it != t && !Regex("S/L|T/P|SL|TP|หยุดขาดทุน|ทำกำไร", RegexOption.IGNORE_CASE).containsMatchIn(it) }.flatMap { s -> Regex("-?[0-9][0-9\\s\\u00a0\\u2009,]*\\.?[0-9]*").findAll(s.replace('−', '-')).map { num(it.value) }.filterNotNull() }
             val prices = nums.filter { it > 100 }
             val profit = nums.lastOrNull { abs(it) < 100000 && it !in prices } ?: nums.lastOrNull() ?: 0.0
-            out.add(Mt5Pos(t.substringBefore(',').trim(), side, lot, prices.getOrElse(0) { 0.0 }, prices.getOrElse(1) { 0.0 }, profit, texts.joinToString(" | ")))
+            out.add(Mt5Pos(t.substringBefore(',').trim(), side, lot, prices.getOrElse(0) { 0.0 }, prices.getOrElse(1) { 0.0 }, profit, texts.joinToString(" | "), sl))
         }
         return out.distinctBy { it.row }
     }
@@ -187,14 +189,18 @@ object Mt5 {
     }
     private fun closeButton() = nodes().firstOrNull { val t = label(it); Regex("^(CLOSE|ปิด)\\s*(BUY|SELL|ซื้อ|ขาย|สถานะ|ออเดอร์)", RegexOption.IGNORE_CASE).containsMatchIn(t) && it.className?.contains("Button") != false }
 
-    /** Close every gold position the bot opened (side matches). Returns a report. */
-    fun closeAll(ctx: Context, sides: Set<Int>, why: String): String {
+    /** Close every gold position on [sides]. Returns a report. */
+    fun closeAll(ctx: Context, sides: Set<Int>, why: String): String = closeWhere(ctx, why) { it.side in sides }
+
+    /** Close the gold positions matching [match]. */
+    fun closeWhere(ctx: Context, why: String, match: (Mt5Pos) -> Boolean): String {
+        val sides = setOf(1, -1)
         trail.setLength(0)
         open(ctx)?.let { return "❌ ปิดไม้ไม่ได้: $it" }
         tab("bottom_bar_trade"); snap("ก่อนปิดไม้")
         var closed = 0; val notes = ArrayList<String>()
         repeat(6) {
-            val p = readPositions().firstOrNull { it.side in sides } ?: return@repeat
+            val p = readPositions().firstOrNull { GOLD.containsMatchIn(it.symbol) && match(it) } ?: return@repeat
             if (!openPositionSheet(p)) { notes.add("แตะไม้ไม่ได้"); return@repeat }
             snap("หน้าไม้ ${p.row.take(30)}")
             val b = closeButton() ?: run { notes.add("หาปุ่มปิดไม่เจอ"); back(); return@repeat }
@@ -205,7 +211,7 @@ object Mt5 {
             tab("bottom_bar_trade")
             if (readPositions().none { it.row == p.row }) closed++ else { notes.add("กดแล้วไม้ยังอยู่"); return@repeat }
         }
-        val left = readPositions().count { it.side in sides }
+        val left = readPositions().count { GOLD.containsMatchIn(it.symbol) && it.side in sides && match(it) }
         tab("bottom_bar_chart"); keepTrail(ctx)
         return (if (left == 0) "✅ ปิดไม้แล้ว $closed ไม้ ($why)" else "⚠️ ปิดได้ $closed ไม้ ยังเหลือ $left ไม้ — ${notes.joinToString(", ")} (กดปิดเองใน MT5 ด้วย)")
     }
