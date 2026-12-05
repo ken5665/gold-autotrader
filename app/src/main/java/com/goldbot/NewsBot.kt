@@ -15,11 +15,11 @@ object NewsBot {
 
     /** About 8 months of 5-minute bars (≈70 requests to the price feed). Blocking. */
     fun backtest(ctx: Context, bars: Int = 70_000): String {
-        val cs = Market.history("5m", bars)
+        val d = RealGold.load(ctx, "5m", bars, withHigher = false); val cs = d.cs
         if (cs.size < 5000) return "📰 โหลดราคาย้อนหลังไม่พอ (${cs.size} แท่ง) ลองใหม่อีกครั้ง"
         val (_, stats) = NewsLab.run(cs)
         val days = (cs.last().t - cs.first().t) / 86_400_000.0
-        val rep = NewsLab.report(stats, NewsLab.events(cs).size, days)
+        val rep = NewsLab.report(stats, NewsLab.events(cs).size, days) + "\n📊 ข้อมูล: ${d.source}"
         prefs(ctx).edit().putString("newsbot_ok", stats.filter { it.passed }.joinToString(",") { it.name }).putString("newsbot_report", rep).apply()
         return rep
     }

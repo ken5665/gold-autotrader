@@ -102,6 +102,7 @@ object TgBot {
                 "/closeall" -> { AutoTrader.runExclusive { send(ctx, Mt5.closeAll(ctx, setOf(1, -1), "สั่งปิดจาก Telegram")); Manager.syncNow(ctx) }; send(ctx, "🛑 กำลังปิดไม้ทองทั้งหมดใน MT5…"); continue }
                 "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") + "\n\n🧑‍🏫 " + Journal.coach(j)); continue }
                 "/lab" -> { send(ctx, NightLab.lastReport(ctx).ifEmpty { "🌙 ห้องวิจัยกลางคืนยังไม่เคยรัน — จะเริ่มเองตี 1 ทุกคืน (พิมพ์ /lab_now เพื่อรันทันที ~5–30 นาที)" }); continue }
+                "/realdata" -> { send(ctx, RealGold.status(ctx) + "\n(ใส่/ทดสอบ key ได้ในแอพเท่านั้น — ห้ามส่ง key ในกลุ่ม)"); continue }
                 "/lab_now" -> { if (NightLab.running) send(ctx, "🌙 ห้องวิจัยกำลังรันอยู่แล้ว") else { NightLab.start(ctx, 3600_000L); send(ctx, "🌙 เริ่มห้องวิจัยแล้ว (สูงสุด 1 ชม.) ผลจะส่งมาที่นี่") }; continue }
                 "/newsbt" -> { Thread { sendOk(ctx, try { NewsBot.backtest(ctx) } catch (e: Exception) { "📰 Backtest เทรดข่าวไม่สำเร็จ: ${e.javaClass.simpleName}" }) }.start(); send(ctx, "📰 กำลังโหลดราคาทองย้อนหลัง ~8 เดือน แล้วทดสอบท่าเทรดข่าว (1–3 นาที)…"); continue }
                 "/newsbot" -> { send(ctx, "📰🤖 บอทเทรดข่าว: " + (if (NewsBot.on(ctx)) "เปิด" else "ปิด") + " · ท่าที่ผ่านเกณฑ์: " + NewsBot.passed(ctx).ifEmpty { setOf("ยังไม่มี") }.joinToString() + "\n\n" + NewsBot.lastReport(ctx) + "\n\nสั่ง /newsbt = ทดสอบใหม่ · /newsbot_off · /newsbot_on"); continue }
@@ -138,7 +139,7 @@ object TgBot {
                 if (g != null) "🔒 ยังเปิดเงินจริงไม่ได้: $g"
                 else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)" }
             }
-            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
+            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + RealGold.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
                 " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
             "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
@@ -148,7 +149,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /realdata แหล่งข้อมูลวิจัย · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

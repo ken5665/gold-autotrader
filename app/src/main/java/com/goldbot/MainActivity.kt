@@ -161,6 +161,24 @@ class MainActivity : Activity() {
         ai.addView(aiOut)
         root.addView(ai)
 
+        // ---- real gold data for research (optional, free key)
+        val rg = card()
+        rg.addView(text("📊 ข้อมูลทองจริงสำหรับห้องวิจัย", 16f, ACC, bold = true))
+        rg.addView(text("ไม่ใส่ก็ได้: บอทใช้ PAXG จาก Binance แทนทอง\nใส่ key ฟรีจาก twelvedata.com (สมัครเอง ไม่ต้องใช้บัตร) → แบ็คเทสต์/ห้องวิจัยใช้ราคา XAU/USD จริง\nเก็บ key ไว้ในเครื่องเท่านั้น ห้ามส่งในกลุ่ม", 12f, MUT))
+        val tdKey = EditText(this).apply {
+            setText(RealGold.key(this@MainActivity)); setTextColor(TXT); hint = "Twelve Data API key"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        rg.addView(tdKey)
+        val tdOut = text(RealGold.status(this), 13f, TXT)
+        rg.addView(button("บันทึก + ทดสอบ") {
+            RealGold.setKey(this, tdKey.text.toString())
+            tdOut.text = "กำลังทดสอบ…"
+            Thread { val r = RealGold.test(applicationContext); runOnUiThread { tdOut.text = r + "\n" + RealGold.status(this) } }.start()
+        })
+        rg.addView(tdOut)
+        root.addView(rg)
+
         // ---- auto trade in MT5
         val at = card()
         at.addView(text("🤖 เทรดอัตโนมัติใน MT5", 16f, ACC, bold = true))

@@ -70,17 +70,12 @@ object NightLab {
         val t0 = System.currentTimeMillis(); val deadline = t0 + budgetMs
         val st = Store(ctx); val p = prefs(ctx)
         revertCheck(ctx)
-        val tf = st.interval; val (h1, h2) = Market.higher(tf)
-        val cs = Market.history(tf, 20_000)
+        val tf = st.interval
+        val d = RealGold.load(ctx, tf, 20_000); val cs = d.cs
         if (cs.size < 3000) { TgBot.send(ctx, "🌙 ห้องวิจัย: โหลดราคาย้อนหลังไม่พอ (${cs.size} แท่ง)"); return }
-        val span = cs.last().t - cs.first().t
-        fun ms(t: String) = when (t) { "5m" -> 300_000L; "15m" -> 900_000L; "30m" -> 1_800_000L; "1h" -> 3_600_000L; "4h" -> 14_400_000L; else -> 86_400_000L }
-        val c1 = Market.history(h1, (span / ms(h1)).toInt() + 200)
-        val c2 = Market.history(h2, (span / ms(h2)).toInt() + 200)
-        val eur = try { Market.history(tf, cs.size, "EURUSDT") } catch (_: Exception) { null }
         val base = st.cfg().copy(news = emptyList(), compound = false)
-        val v = Lab.search(cs, c1, c2, eur, base, deadline)
-        var rep = Lab.report(v, (System.currentTimeMillis() - t0) / 60_000L)
+        val v = Lab.search(cs, d.c1, d.c2, d.eur, base, deadline)
+        var rep = Lab.report(v, (System.currentTimeMillis() - t0) / 60_000L) + "\n📊 ข้อมูล: ${d.source}"
         v.pick?.let { pick ->
             val cand = Lab.candidates(base).first { it.name == pick.name }.apply(base)
             p.edit().putString("tune_prev", st.tunedJson()).putLong("tune_at", System.currentTimeMillis()).putString("tune_name", pick.name).apply()
@@ -98,14 +93,10 @@ object NightLab {
         val st = Store(ctx); val p = prefs(ctx); val wk = weekKey(t0)
         val k = p.getInt("wk_sessions_$wk", 0); p.edit().putInt("wk_sessions_$wk", k + 1).apply()
         val bars = listOf(20_000, 40_000, 60_000)[k % 3]          // each session looks at a different stretch of history
-        val tf = st.interval; val (h1, h2) = Market.higher(tf)
-        val cs = Market.history(tf, bars)
+        val tf = st.interval
+        val d = RealGold.load(ctx, tf, bars); val cs = d.cs; val c1 = d.c1; val c2 = d.c2; val eur = d.eur
         if (cs.size < 3000) return
         val span = cs.last().t - cs.first().t
-        fun ms(t: String) = when (t) { "5m" -> 300_000L; "15m" -> 900_000L; "30m" -> 1_800_000L; "1h" -> 3_600_000L; "4h" -> 14_400_000L; else -> 86_400_000L }
-        val c1 = Market.history(h1, (span / ms(h1)).toInt() + 200)
-        val c2 = Market.history(h2, (span / ms(h2)).toInt() + 200)
-        val eur = try { Market.history(tf, cs.size, "EURUSDT") } catch (_: Exception) { null }
         val base = st.cfg().copy(news = emptyList(), compound = false)
         // 1) review: where did the current setting lose money?
         val full = Brain(base).run(cs, c1, c2, eur)
@@ -113,7 +104,7 @@ object NightLab {
         // 2) test fixes + settings out of sample
         val v = Lab.search(cs, c1, c2, eur, base, deadline, extra = fixes)
         val days = span / 86_400_000L
-        var rep = "🧪 ห้องวิจัยสุดสัปดาห์ รอบที่ ${k + 1} (ข้อมูล $days วัน)\n🔍 ทบทวนจุดผิดพลาด:\n$mistakes\n" + Lab.report(v, (System.currentTimeMillis() - t0) / 60_000L)
+        var rep = "🧪 ห้องวิจัยสุดสัปดาห์ รอบที่ ${k + 1} (ข้อมูล $days วัน · ${d.source})\n🔍 ทบทวนจุดผิดพลาด:\n$mistakes\n" + Lab.report(v, (System.currentTimeMillis() - t0) / 60_000L)
         // 3) adopt (max 2 changes per weekend)
         val changes = p.getInt("wk_changes_$wk", 0)
         v.pick?.let { pick ->

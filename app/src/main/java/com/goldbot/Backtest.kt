@@ -14,12 +14,9 @@ object Backtest {
         val tf = st.interval
         val (h1, h2) = Market.higher(tf)
         progress("กำลังโหลดราคาย้อนหลัง $bars แท่ง ($tf)…")
-        val cs = Market.history(tf, bars)
+        val d = RealGold.load(ctx, tf, bars); val cs = d.cs; val c1 = d.c1; val c2 = d.c2; val eur = d.eur
         if (cs.size < 600) return "ข้อมูลไม่พอ (${cs.size} แท่ง)"
         val span = cs.last().t - cs.first().t
-        val c1 = Market.history(h1, (span / ms(h1)).toInt() + 200)
-        val c2 = Market.history(h2, (span / ms(h2)).toInt() + 200)
-        val eur = try { Market.history(tf, cs.size, "EURUSDT") } catch (_: Exception) { null }
         progress("กำลังจำลองการเทรด…")
         val base = st.cfg().copy(news = emptyList(), compound = false, disabled = emptySet())   // judge every module
         val r = Brain(base).run(cs, c1, c2, eur)
@@ -35,7 +32,7 @@ object Backtest {
                 .format(b.trades, wr, pf, exp, b.totalR, b.maxDD)
         }
         val sb = StringBuilder()
-        sb.append("ช่วงเวลา %.0f วัน · %d แท่ง %s\n\n".format(days, cs.size, tf))
+        sb.append("ช่วงเวลา %.0f วัน · %d แท่ง %s · ข้อมูล: %s\n\n".format(days, cs.size, tf, d.source))
         sb.append(block("ปกติ:", r)).append("\n\n")
         sb.append(block("Stress (ค่าใช้จ่าย ×2):", r2)).append("\n\nแยกท่า:")
         for (m in r.mods) if (m.n > 0)

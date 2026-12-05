@@ -868,3 +868,45 @@ object Lab {
         return sb.toString()
     }
 }
+
+/**
+ * Real spot gold (XAU/USD) from Twelve Data for research only. Pure parsing / merging so it can be tested.
+ * Response: {"meta":{...},"values":[{"datetime":"2026-12-04 15:35:00","open":"4200.1","high":..,"low":..,"close":..}],"status":"ok"}
+ * Error:    {"code":403,"message":"...","status":"error"}
+ */
+object TwelveParse {
+    private val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+    private val fmtD = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+    private fun field(obj: String, k: String) = Regex("\"$k\"\\s*:\\s*\"([^\"]*)\"").find(obj)?.groupValues?.get(1)
+
+    fun interval(tf: String): String? = mapOf("1m" to "1min", "5m" to "5min", "15m" to "15min", "30m" to "30min", "1h" to "1h",
+        "2h" to "2h", "4h" to "4h", "1d" to "1day", "1w" to "1week")[tf]
+
+    fun tfMs(tf: String): Long = mapOf("1m" to 60_000L, "5m" to 300_000L, "15m" to 900_000L, "30m" to 1_800_000L, "1h" to 3_600_000L,
+        "2h" to 7_200_000L, "4h" to 14_400_000L, "1d" to 86_400_000L, "1w" to 604_800_000L)[tf] ?: 300_000L
+
+    fun dateText(t: Long): String = synchronized(fmt) { fmt.format(java.util.Date(t)) }
+
+    /** Candles oldest-first with ct = open + bar length, or an error message. */
+    fun parse(body: String, tf: String): Pair<List<Candle>, String?> {
+        if (Regex("\"status\"\\s*:\\s*\"error\"").containsMatchIn(body)) return emptyList<Candle>() to (field(body, "message") ?: "error")
+        val i = body.indexOf("\"values\""); if (i < 0) return emptyList<Candle>() to "no values"
+        val len = tfMs(tf); val out = ArrayList<Candle>()
+        for (m in Regex("\\{[^{}]*\\}").findAll(body.substring(i))) {
+            val o = m.value
+            val dt = field(o, "datetime") ?: continue
+            val t = try { synchronized(fmt) { if (dt.length > 10) fmt.parse(dt)!!.time else fmtD.parse(dt)!!.time } } catch (_: Exception) { continue }
+            val op = field(o, "open")?.toDoubleOrNull(); val h = field(o, "high")?.toDoubleOrNull()
+            val l = field(o, "low")?.toDoubleOrNull(); val c = field(o, "close")?.toDoubleOrNull()
+            if (op == null || h == null || l == null || c == null || h < l || op <= 0) continue
+            out.add(Candle(t, op, h, l, c, field(o, "volume")?.toDoubleOrNull() ?: 0.0, t + len))
+        }
+        return out.sortedBy { it.t } to null
+    }
+
+    /** Union by open time, oldest first, newest copy wins. */
+    fun merge(a: List<Candle>, b: List<Candle>): List<Candle> = (a + b).associateBy { it.t }.values.sortedBy { it.t }
+
+    /** A feed is usable when its last close is within 3% of the reference price (catches wrong symbol / units). */
+    fun sane(cs: List<Candle>, ref: Double?): Boolean = cs.isNotEmpty() && (ref == null || kotlin.math.abs(cs.last().c - ref) <= ref * 0.03)
+}
