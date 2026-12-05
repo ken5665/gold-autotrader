@@ -33,11 +33,36 @@ object NightLab {
         start(ctx, 3 * 3600_000L)
     }
 
-    fun start(ctx: Context, budgetMs: Long) {
+    /**
+     * Weekend: the market is closed from Saturday ~05:00 to Monday ~05:00 (Bangkok), so the lab works in sessions
+     * all weekend: each session reviews where the losses cluster, tests fixes and settings out of sample on a
+     * different stretch of history, and may adopt a change (at most 2 per weekend). 20-minute rest between sessions.
+     */
+    fun maybeStartWeekend(ctx: Context) {
+        val now = System.currentTimeMillis(); val c = Session.cal(now)
+        val dow = c.get(java.util.Calendar.DAY_OF_WEEK); val h = c.get(java.util.Calendar.HOUR_OF_DAY)
+        val weekend = (dow == java.util.Calendar.SATURDAY && h >= 6) || (dow == java.util.Calendar.SUNDAY && h < 23)
+        val p = prefs(ctx); val wk = weekKey(now)
+        if (dow == java.util.Calendar.SUNDAY && h >= 21 && p.getInt("wk_summary", 0) != wk) {
+            p.edit().putInt("wk_summary", wk).apply()
+            TgBot.send(ctx, "🗓️ สรุปห้องวิจัยสุดสัปดาห์: ทดสอบ ${p.getInt("wk_sessions_$wk", 0)} รอบ · ปรับใช้ ${p.getInt("wk_changes_$wk", 0)} ค่า\n" +
+                (p.getString("wk_log_$wk", "") ?: "").ifEmpty { "ไม่มีการเปลี่ยนแปลง" } + "\n\nพรุ่งนี้ตลาดเปิด บอทกลับไปเทรดด้วยค่าล่าสุด (ย้อนกลับเองได้ถ้าผลจริง 14 วันแย่ลง)")
+        }
+        if (!weekend || running || now - p.getLong("lab_end", 0) < 20 * 60_000L) return
+        val (pct, plugged) = battery(ctx)
+        if (!plugged && pct < 50) {
+            if (p.getInt("wk_batt_warn", 0) != wk) { p.edit().putInt("wk_batt_warn", wk).apply(); TgBot.send(ctx, "🔋 ห้องวิจัยสุดสัปดาห์พักไว้ก่อน: แบต $pct% — เสียบชาร์จแล้วบอทจะทดสอบต่อเอง") }
+            return
+        }
+        start(ctx, 2 * 3600_000L, weekend = true)
+    }
+    private fun weekKey(t: Long): Int { val c = Session.cal(t); return c.get(java.util.Calendar.YEAR) * 100 + c.get(java.util.Calendar.WEEK_OF_YEAR) }
+
+    fun start(ctx: Context, budgetMs: Long, weekend: Boolean = false) {
         if (running) return
         running = true
         Thread {
-            try { run(ctx.applicationContext, budgetMs) } catch (e: Exception) { TgBot.send(ctx, "🌙 ห้องวิจัยสะดุด: ${e.javaClass.simpleName}") } finally { running = false }
+            try { if (weekend) runWeekend(ctx.applicationContext, budgetMs) else run(ctx.applicationContext, budgetMs) } catch (e: Exception) { TgBot.send(ctx, "🌙 ห้องวิจัยสะดุด: ${e.javaClass.simpleName}") } finally { running = false; prefs(ctx).edit().putLong("lab_end", System.currentTimeMillis()).apply() }
         }.apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
@@ -64,6 +89,42 @@ object NightLab {
         if (System.currentTimeMillis() < deadline - 20 * 60_000L && System.currentTimeMillis() - p.getLong("nb_lab_at", 0) > 3 * 86_400_000L) {
             try { rep += "\n\n" + NewsBot.backtest(ctx); p.edit().putLong("nb_lab_at", System.currentTimeMillis()).apply() } catch (_: Exception) {}
         }
+        p.edit().putString("lab_report", rep).apply()
+        TgBot.sendOk(ctx, rep)
+    }
+
+    private fun runWeekend(ctx: Context, budgetMs: Long) {
+        val t0 = System.currentTimeMillis(); val deadline = t0 + budgetMs
+        val st = Store(ctx); val p = prefs(ctx); val wk = weekKey(t0)
+        val k = p.getInt("wk_sessions_$wk", 0); p.edit().putInt("wk_sessions_$wk", k + 1).apply()
+        val bars = listOf(20_000, 40_000, 60_000)[k % 3]          // each session looks at a different stretch of history
+        val tf = st.interval; val (h1, h2) = Market.higher(tf)
+        val cs = Market.history(tf, bars)
+        if (cs.size < 3000) return
+        val span = cs.last().t - cs.first().t
+        fun ms(t: String) = when (t) { "5m" -> 300_000L; "15m" -> 900_000L; "30m" -> 1_800_000L; "1h" -> 3_600_000L; "4h" -> 14_400_000L; else -> 86_400_000L }
+        val c1 = Market.history(h1, (span / ms(h1)).toInt() + 200)
+        val c2 = Market.history(h2, (span / ms(h2)).toInt() + 200)
+        val eur = try { Market.history(tf, cs.size, "EURUSDT") } catch (_: Exception) { null }
+        val base = st.cfg().copy(news = emptyList(), compound = false)
+        // 1) review: where did the current setting lose money?
+        val full = Brain(base).run(cs, c1, c2, eur)
+        val (mistakes, fixes) = Lab.mine(Lab.trades(full))
+        // 2) test fixes + settings out of sample
+        val v = Lab.search(cs, c1, c2, eur, base, deadline, extra = fixes)
+        val days = span / 86_400_000L
+        var rep = "🧪 ห้องวิจัยสุดสัปดาห์ รอบที่ ${k + 1} (ข้อมูล $days วัน)\n🔍 ทบทวนจุดผิดพลาด:\n$mistakes\n" + Lab.report(v, (System.currentTimeMillis() - t0) / 60_000L)
+        // 3) adopt (max 2 changes per weekend)
+        val changes = p.getInt("wk_changes_$wk", 0)
+        v.pick?.let { pick ->
+            if (changes >= 2) { rep += "\n(สุดสัปดาห์นี้ปรับครบ 2 ค่าแล้ว — เก็บผลไว้ ไม่ปรับเพิ่ม)"; return@let }
+            val cand = Lab.candidates(base, fixes).first { it.name == pick.name }.apply(base)
+            if (p.getLong("tune_at", 0) == 0L) p.edit().putString("tune_prev", st.tunedJson()).putString("tune_name", pick.name).apply()
+            p.edit().putLong("tune_at", System.currentTimeMillis()).putInt("wk_changes_$wk", changes + 1)
+                .putString("wk_log_$wk", (p.getString("wk_log_$wk", "") ?: "") + "• ${pick.name} (%+.2fR/ไม้ นอกตัวอย่าง)\n".format(pick.stat.exp)).apply()
+            st.applyTuned(cand)
+        }
+        if (k == 0) try { rep += "\n\n" + NewsBot.backtest(ctx) } catch (_: Exception) {}
         p.edit().putString("lab_report", rep).apply()
         TgBot.sendOk(ctx, rep)
     }

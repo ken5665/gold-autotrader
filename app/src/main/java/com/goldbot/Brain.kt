@@ -25,6 +25,8 @@ data class BrainCfg(
     val councilMin: Int = 5,
     /** modules switched off by the weekly real-data backtest */
     val disabled: Set<String> = emptySet(),
+    /** found by the weekend review: Bangkok hours with no new entries, and whether counter-trend trades are allowed */
+    val blockHours: Set<Int> = emptySet(), val allowCounter: Boolean = true,
     val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
     val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
     val cost: Double = 0.3,
@@ -425,7 +427,7 @@ class Brain(private val c: BrainCfg) {
             dHi = if (dHi.isNaN()) h[i] else max(dHi, h[i]); dLo = if (dLo.isNaN()) l[i] else min(dLo, l[i])
             val h1Struct = hs.at(t)
             val hr = cal.get(Calendar.HOUR_OF_DAY)
-            inSess = !c.useSess || (hr >= c.sessStartH && hr < c.sessEndH)
+            inSess = (!c.useSess || (hr >= c.sessStartH && hr < c.sessEndH)) && hr !in c.blockHours
 
             // trends (previous closed bar of each TF)
             t1 = if (i > 0 && !trS[i - 1].isNaN()) {
@@ -720,6 +722,7 @@ class Brain(private val c: BrainCfg) {
                 val withTrend = mainNow.dir == 0 || mainNow.dir == cDir
                 val counterOk = when {
                     withTrend -> true
+                    !c.allowCounter -> false
                     // strong trend: counter-trend only if exhausted, from a reversal-type setup, small size
                     mainNow == MainTrend.STRONG_UP || mainNow == MainTrend.STRONG_DOWN ->
                         exhNow && (cMod == 1 || cMod == 3)

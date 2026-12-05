@@ -775,7 +775,8 @@ data class LabResult(val name: String, val stat: LabStat)
 object Lab {
     val FOLDS = listOf(0.55, 0.70, 0.85)
 
-    fun candidates(base: BrainCfg): List<LabCand> = listOf(
+    fun candidates(base: BrainCfg, extra: List<LabCand> = emptyList()): List<LabCand> = listOf(
+        LabCand("ไม่เทรดสวนเทรนด์หลักเลย") { it.copy(allowCounter = false) },
         LabCand("สภาโหวต ≥3") { it.copy(councilMin = 3) }, LabCand("สภาโหวต ≥4") { it.copy(councilMin = 4) },
         LabCand("สภาโหวต ≥6") { it.copy(councilMin = 6) },
         LabCand("TP1 0.8R") { it.copy(tp1R = 0.8) }, LabCand("TP1 1.3R") { it.copy(tp1R = 1.3) },
@@ -784,7 +785,45 @@ object Lab {
         LabCand("SL ขั้นต่ำ 1.5 ATR") { it.copy(minSlAtr = 1.5) },
         LabCand("เทรดเฉพาะ 14:00–00:00") { it.copy(sessStartH = 14) },
         LabCand("Quant veto 0") { it.copy(quantVeto = 0.0) }, LabCand("Quant veto 0.2") { it.copy(quantVeto = 0.2) },
-    ).filter { c -> c.apply(base) != base }
+    ).plus(extra).filter { c -> c.apply(base) != base }
+
+    /** One closed backtest trade: entry time, module, R. */
+    data class BtTrade(val t: Long, val module: String, val side: Int, val r: Double, val counter: Boolean)
+
+    fun trades(r: BrainResult): List<BtTrade> {
+        val out = ArrayList<BtTrade>(); var open: BrainEvent? = null
+        for (e in r.events) when (e.kind) {
+            "ENTRY" -> open = e
+            "EXIT" -> { open?.let { out.add(BtTrade(it.time, it.module, it.side, e.r, it.text.contains("สวนเทรนด์"))) }; open = null }
+        }
+        return out
+    }
+
+    /**
+     * Weekend review: where do the losses cluster? Looks at 2-hour windows (Bangkok), modules and counter-trend
+     * trades. Each cluster with ≥ 10 trades and an average below −0.2R becomes a candidate fix, which still has to
+     * pass the same out-of-sample test as everything else.
+     */
+    fun mine(ts: List<BtTrade>): Pair<String, List<LabCand>> {
+        val sb = StringBuilder(); val fixes = ArrayList<LabCand>()
+        val byHour = ts.groupBy { Session.hour(it.t) / 2 * 2 }
+        for ((h, g) in byHour.toSortedMap()) {
+            val exp = g.map { it.r }.average()
+            if (g.size >= 10 && exp < -0.2) {
+                sb.append("• %02d:00–%02d:00 น.: %d ไม้ เฉลี่ย %+.2fR ← เสียบ่อย\n".format(h, h + 2, g.size, exp))
+                fixes.add(LabCand("งดเข้าไม้ %02d:00–%02d:00".format(h, h + 2)) { it.copy(blockHours = it.blockHours + setOf(h, h + 1)) })
+            }
+        }
+        for ((m, g) in ts.groupBy { it.module }) {
+            val exp = g.map { it.r }.average()
+            if (g.size >= 10 && exp < -0.2) { sb.append("• ท่า %s: %d ไม้ เฉลี่ย %+.2fR ← ขาดทุน\n".format(m, g.size, exp)); fixes.add(LabCand("ปิดท่า $m") { it.copy(disabled = it.disabled + m) }) }
+        }
+        val ct = ts.filter { it.counter }
+        if (ct.size >= 10 && ct.map { it.r }.average() < -0.2) sb.append("• ไม้สวนเทรนด์: %d ไม้ เฉลี่ย %+.2fR ← ขาดทุน\n".format(ct.size, ct.map { it.r }.average()))
+        val worst = ts.sortedBy { it.r }.take(3)
+        if (worst.isNotEmpty()) sb.append("ไม้ที่เสียหนักสุด: " + worst.joinToString(" · ") { "%s %s %02d:00 %+.1fR".format(it.module, if (it.side == 1) "BUY" else "SELL", Session.hour(it.t), it.r) } + "\n")
+        return (if (sb.isEmpty()) "ไม่พบจุดที่เสียซ้ำ ๆ อย่างมีนัย\n" else sb.toString()) to fixes
+    }
 
     private fun stat(r: BrainResult) = LabStat(r.trades, r.wins, r.totalR)
 
@@ -804,17 +843,17 @@ object Lab {
 
     /** Tests candidates until [deadline]; returns the best one that passes every gate, or none. */
     fun search(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, base: BrainCfg,
-               deadline: Long = Long.MAX_VALUE, minTrades: Int = 20, progress: (String) -> Unit = {}): Verdict {
+               deadline: Long = Long.MAX_VALUE, minTrades: Int = 20, extra: List<LabCand> = emptyList(), progress: (String) -> Unit = {}): Verdict {
         val b = walkForward(cs, c1, c2, eur, base)
         val tested = ArrayList<LabResult>()
-        for (c in candidates(base)) {
+        for (c in candidates(base, extra)) {
             if (System.currentTimeMillis() > deadline) break
             progress(c.name)
             tested.add(LabResult(c.name, walkForward(cs, c1, c2, eur, c.apply(base))))
         }
         val ok = tested.filter { it.stat.trades >= minTrades && it.stat.exp > b.exp + 0.05 && it.stat.r > b.r }.sortedByDescending { it.stat.r }
         for (best in ok) {
-            val cand = candidates(base).first { it.name == best.name }.apply(base)
+            val cand = candidates(base, extra).first { it.name == best.name }.apply(base)
             val stress = Brain(cand.copy(cost = cand.cost * 2)).run(cs, c1, c2, eur)
             if (stress.totalR > 0) return Verdict(b, tested, best, "ชนะค่าเดิมบนข้อมูลที่ไม่เคยเห็น และยังกำไรเมื่อคิดค่าใช้จ่าย ×2")
         }

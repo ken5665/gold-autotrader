@@ -101,12 +101,16 @@ class Store(ctx: Context) {
         mode = mode, newsMode = newsMode, news = newsTimes() + autoNews,
         balance = balance, riskPct = riskPct, tp1R = tp1R, tp2R = tp2R,
         contract = contract, maxDayR = maxDayR, cost = cost, disabled = disabled,
-        councilMin = d("t_council", 5.0).toInt(), minSlAtr = d("t_minsl", 0.8), sessStartH = d("t_sess", 8.0).toInt(), quantVeto = d("t_qveto", 0.1)
+        councilMin = d("t_council", 5.0).toInt(), minSlAtr = d("t_minsl", 0.8), sessStartH = d("t_sess", 8.0).toInt(), quantVeto = d("t_qveto", 0.1),
+        blockHours = (p.getString("t_block", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet(), allowCounter = p.getBoolean("t_counter", true)
     )
     /** values tuned by the night lab */
-    fun applyTuned(c: BrainCfg) { putD("t_council", c.councilMin.toDouble()); putD("t_minsl", c.minSlAtr); putD("t_sess", c.sessStartH.toDouble()); putD("t_qveto", c.quantVeto); tp1R = c.tp1R; tp2R = c.tp2R }
-    fun tunedJson(): String = JSONObject().put("c", d("t_council", 5.0)).put("m", d("t_minsl", 0.8)).put("s", d("t_sess", 8.0)).put("q", d("t_qveto", 0.1)).put("t1", tp1R).put("t2", tp2R).toString()
-    fun restoreTuned(js: String) { val o = JSONObject(js); putD("t_council", o.optDouble("c", 5.0)); putD("t_minsl", o.optDouble("m", 0.8)); putD("t_sess", o.optDouble("s", 8.0)); putD("t_qveto", o.optDouble("q", 0.1)); tp1R = o.optDouble("t1", 1.0); tp2R = o.optDouble("t2", 2.0) }
+    fun applyTuned(c: BrainCfg) { putD("t_council", c.councilMin.toDouble()); putD("t_minsl", c.minSlAtr); putD("t_sess", c.sessStartH.toDouble()); putD("t_qveto", c.quantVeto); tp1R = c.tp1R; tp2R = c.tp2R
+        p.edit().putString("t_block", c.blockHours.joinToString(",")).putBoolean("t_counter", c.allowCounter).apply(); disabled = c.disabled }
+    fun tunedJson(): String = JSONObject().put("c", d("t_council", 5.0)).put("m", d("t_minsl", 0.8)).put("s", d("t_sess", 8.0)).put("q", d("t_qveto", 0.1)).put("t1", tp1R).put("t2", tp2R)
+        .put("b", p.getString("t_block", "")).put("ct", p.getBoolean("t_counter", true)).put("off", disabled.joinToString(",")).toString()
+    fun restoreTuned(js: String) { val o = JSONObject(js); putD("t_council", o.optDouble("c", 5.0)); putD("t_minsl", o.optDouble("m", 0.8)); putD("t_sess", o.optDouble("s", 8.0)); putD("t_qveto", o.optDouble("q", 0.1)); tp1R = o.optDouble("t1", 1.0); tp2R = o.optDouble("t2", 2.0)
+        p.edit().putString("t_block", o.optString("b", "")).putBoolean("t_counter", o.optBoolean("ct", true)).apply(); disabled = o.optString("off", "").split(",").filter { it.isNotBlank() }.toSet() }
     /** modules switched off by the last real-data backtest */
     var disabled: Set<String>
         get() = (p.getString("mods_off", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()
