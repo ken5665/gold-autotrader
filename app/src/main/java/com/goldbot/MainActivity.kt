@@ -236,6 +236,12 @@ class MainActivity : Activity() {
         }
         bt.addView(btRow)
         bt.addView(btTv)
+        val nbTv = text(NewsBot.lastReport(this), 12f, TXT)
+        bt.addView(button("📰 Backtest บอทเทรดข่าว (~8 เดือน)") {
+            nbTv.text = "📰 กำลังโหลดราคา 5 นาทีย้อนหลัง ~8 เดือน แล้วทดสอบ (1–3 นาที)…"
+            Thread { val r = try { NewsBot.backtest(applicationContext) } catch (e: Exception) { "ไม่สำเร็จ: ${e.javaClass.simpleName}" }; runOnUiThread { nbTv.text = r } }.start()
+        })
+        bt.addView(nbTv)
         root.addView(bt)
 
         // ---- status / brain card

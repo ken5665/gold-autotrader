@@ -193,7 +193,8 @@ object AutoTrader {
         val st = Store(ctx)
         val (slD, tpD) = if (r.paxgPrices) abs(r.entry - r.sl) to abs(r.tp - r.entry)
             else planStops(abs(r.entry - r.sl), abs(r.tp - r.entry)).let { it.first to it.second }
-        val news = (b?.newsBlock ?: false) || News.times(ctx).any { abs(it - System.currentTimeMillis()) < 30 * 60_000L }
+        // the news bot trades right after a release on purpose; everyone else waits 30 min around it
+        val news = !r.source.startsWith("NEWS") && ((b?.newsBlock ?: false) || News.times(ctx).any { abs(it - System.currentTimeMillis()) < 30 * 60_000L })
         val room = SignalService.lastLiq?.room(r.side) ?: Double.NaN
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
@@ -275,7 +276,8 @@ object AutoTrader {
         if (!dryRun && !r.approved) {
             val src = source(app)
             val isTg = r.source.startsWith("TG")
-            if (src == "TG" && !isTg || src == "ULTRA" && isTg) return
+            if (r.source.startsWith("NEWS")) { if (!NewsBot.on(app)) return }      // the news bot has its own switch
+            else if (src == "TG" && !isTg || src == "ULTRA" && isTg) return
         }
         worker.execute {
             // check everything before every order; anything the bot will not do alone goes to the user

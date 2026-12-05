@@ -148,6 +148,7 @@ class SignalService : Service() {
                     }.start()
                 }
             }
+            try { NewsBot.check(ctx, News.events(ctx).map { it.t }.distinct(), sent) } catch (_: Exception) {}
             p.edit().putString("news_sent", sent.takeLast(80).joinToString(",")).apply()
         }
 

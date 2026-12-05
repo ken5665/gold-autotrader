@@ -666,3 +666,93 @@ object Prune {
     data class Mod(val name: String, val n: Int, val r: Double)
     fun decide(stress: List<Mod>, minTrades: Int = 15): Set<String> = stress.filter { it.n >= minTrades && it.r < 0 }.map { it.name }.toSet()
 }
+
+/**
+ * "บอทเทรดข่าว" research lab. Trading the exact second of a release is not possible for a phone bot
+ * (10–20 s to place an order, spreads blow out), so it trades AFTER the release on 5-minute bars:
+ *  • FADE — the release bar spikes one way and closes back ≥ half of the spike (ขึ้นไม่พ้น/ลงไม่พ้น):
+ *           enter against the spike, stop beyond the spike, target a little past the pre-release price.
+ *  • CONT — 15 minutes after the release price still holds well beyond the pre-release price:
+ *           enter with the move, stop at half the move, target 1.2R.
+ * Past releases are found without a calendar: 5-minute bars at the usual US release times (UTC
+ * 12:30/13:30/14:00/15:00/18:00/19:00) whose range is ≥ k× the normal bar.
+ */
+data class NewsTrade(val strat: String, val t: Long, val side: Int, val r: Double)
+data class StratStat(val name: String, val n: Int, val win: Double, val avgR: Double, val pf: Double) {
+    /** live trading is allowed only for a strategy that proved itself on enough past releases */
+    val passed get() = n >= 20 && win >= 0.70 && avgR > 0
+}
+data class NewsSetup(val strat: String, val side: Int, val entry: Double, val sl: Double, val tp: Double)
+
+object NewsLab {
+    private val CAND = setOf(12 * 60 + 30, 13 * 60 + 30, 14 * 60, 15 * 60, 18 * 60, 19 * 60)
+    private fun minuteUtc(t: Long) = ((t / 60_000L) % 1440).toInt()
+
+    fun events(cs: List<Candle>, k: Double = 3.0): List<Int> {
+        val out = ArrayList<Int>()
+        for (i in 48 until cs.size - 30) {
+            if (minuteUtc(cs[i].t) !in CAND) continue
+            val dow = ((cs[i].t / 86_400_000L + 4) % 7).toInt()     // 0 = Sunday
+            if (dow == 0 || dow == 6) continue
+            val med = cs.subList(i - 48, i).map { it.h - it.l }.sorted()[24]
+            if (med > 0 && cs[i].h - cs[i].l >= k * med) out.add(i)
+        }
+        return out
+    }
+
+    fun fade(cs: List<Candle>, i: Int): NewsSetup? {
+        val e = cs[i]; val range = e.h - e.l; if (range <= 0) return null
+        val up = e.h - e.o; val dn = e.o - e.l
+        return if (up >= dn && up >= 0.6 * range && e.h - e.c >= 0.5 * up) {
+            val sl = e.h + 0.15 * range; val tp = e.o - 0.25 * range
+            if (e.c - tp < 0.4 * (sl - e.c)) null else NewsSetup("FADE", -1, e.c, sl, tp)
+        } else if (dn > up && dn >= 0.6 * range && e.c - e.l >= 0.5 * dn) {
+            val sl = e.l - 0.15 * range; val tp = e.o + 0.25 * range
+            if (tp - e.c < 0.4 * (e.c - sl)) null else NewsSetup("FADE", 1, e.c, sl, tp)
+        } else null
+    }
+
+    fun cont(cs: List<Candle>, i: Int): NewsSetup? {
+        if (i + 2 >= cs.size) return null
+        val o = cs[i].o; val r0 = cs[i].h - cs[i].l; val c2 = cs[i + 2].c; val mv = c2 - o
+        val side = if (mv > 0) 1 else -1
+        if (abs(mv) < 0.6 * r0 || (i..i + 2).any { (cs[it].c - o) * side <= 0 } || (cs[i + 2].c - cs[i + 2].o) * side <= 0) return null
+        val sl = c2 - side * 0.5 * abs(mv)
+        return NewsSetup("CONT", side, c2, sl, c2 + side * 1.2 * abs(c2 - sl))
+    }
+
+    /** R of one trade: stop checked before target inside a bar (conservative), cost in price units, flat after 2 h. */
+    fun simulate(cs: List<Candle>, from: Int, s: NewsSetup, cost: Double, maxBars: Int = 24): Double {
+        val risk = abs(s.entry - s.sl); if (risk <= 0) return 0.0
+        var exit = cs[minOf(cs.size - 1, from + maxBars)].c
+        for (j in from + 1..minOf(cs.size - 1, from + maxBars)) {
+            val b = cs[j]
+            if ((s.side == 1 && b.l <= s.sl) || (s.side == -1 && b.h >= s.sl)) { exit = s.sl; break }
+            if ((s.side == 1 && b.h >= s.tp) || (s.side == -1 && b.l <= s.tp)) { exit = s.tp; break }
+        }
+        return ((exit - s.entry) * s.side - cost) / risk
+    }
+
+    fun run(cs: List<Candle>, cost: Double = 0.5): Pair<List<NewsTrade>, List<StratStat>> {
+        val trades = ArrayList<NewsTrade>()
+        for (i in events(cs)) {
+            fade(cs, i)?.let { trades.add(NewsTrade("FADE", cs[i].t, it.side, simulate(cs, i, it, cost))) }
+            cont(cs, i)?.let { trades.add(NewsTrade("CONT", cs[i].t, it.side, simulate(cs, i + 2, it, cost))) }
+        }
+        val stats = listOf("FADE", "CONT").map { nm ->
+            val ts = trades.filter { it.strat == nm }
+            val w = ts.filter { it.r > 0 }; val l = ts.filter { it.r <= 0 }
+            StratStat(nm, ts.size, if (ts.isEmpty()) 0.0 else w.size.toDouble() / ts.size, if (ts.isEmpty()) 0.0 else ts.map { it.r }.average(),
+                if (l.sumOf { -it.r } > 0) w.sumOf { it.r } / l.sumOf { -it.r } else 0.0)
+        }
+        return trades to stats
+    }
+
+    fun report(stats: List<StratStat>, events: Int, days: Double): String {
+        val th = mapOf("FADE" to "พุ่งแล้วตบกลับ (ขึ้น/ลงไม่พ้น)", "CONT" to "ตามทิศหลังข่าว 15 นาที")
+        return "📰 Backtest เทรดข่าว: เจอข่าวแรงในอดีต $events ครั้ง ใน %.0f วัน (หักค่าสเปรด/สลิป 50 จุดต่อไม้)\n".format(days) +
+            stats.joinToString("\n") { s -> "%s %s: %d ไม้ · ชนะ %.0f%% · เฉลี่ย %+.2fR · PF %.2f → %s".format(if (s.passed) "✅" else "❌", th[s.name], s.n, s.win * 100, s.avgR, s.pf,
+                when { s.passed -> "ผ่าน เปิดเทรดข่าวท่านี้"; s.n < 20 -> "ไม้น้อยไป (<20) ยังสรุปไม่ได้"; s.avgR <= 0 -> "ขาดทุนหลังหักต้นทุน"; else -> "ชนะไม่ถึง 70%" }) } +
+            "\n(บอทเทรดข่าวเองเฉพาะท่าที่ผ่าน: ชนะ ≥70% และกำไรเฉลี่ยเป็นบวก จากอย่างน้อย 20 ไม้)"
+    }
+}
