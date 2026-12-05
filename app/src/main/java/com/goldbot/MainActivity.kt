@@ -373,6 +373,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // the bot was meant to run but its loop is dead (app update / Android killed it): start it again
+        if (st.running && !SignalService.alive(this)) { SignalService.start(this); toast("เริ่มบอทใหม่อัตโนมัติ (ระบบเพิ่งปิดบอทไป)") }
         refresh()
         ui.postDelayed(object : Runnable {
             override fun run() { if (!isFinishing) { refresh(); ui.postDelayed(this, 5000) } }
@@ -385,7 +387,11 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        statusTv.text = (if (st.running) "🟢 บอทกำลังเฝ้าตลาด\n" else "⏸️ บอทหยุดอยู่\n") + st.status
+        statusTv.text = (when {
+            st.running && SignalService.alive(this) -> "🟢 บอทกำลังเฝ้าตลาด\n"
+            st.running -> "🔴 บอทหยุดไป (ระบบปิดแอป) — กำลังเริ่มใหม่…\n"
+            else -> "⏸️ บอทหยุดอยู่\n"
+        }) + st.status + "\n" + TgBot.pollStatus(this)
         runBtn.text = if (st.running) "หยุดบอท" else "เริ่มบอท"
         runBtn.setTextColor(if (st.running) DN else UP)
         dashTv.text = st.dash

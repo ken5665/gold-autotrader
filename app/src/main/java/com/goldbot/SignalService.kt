@@ -23,6 +23,8 @@ class SignalService : Service() {
 
     companion object {
         const val CH_RUN = "running"
+        /** The loop really runs (heartbeat within 3 minutes), not just the saved on/off flag. */
+        fun alive(ctx: Context) = System.currentTimeMillis() - ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getLong("last_tick", 0) < 3 * 60_000L
         const val CH_SIG = "signals"
         const val NOTI_RUN = 1
         @Volatile var lastBrain: BrainResult? = null

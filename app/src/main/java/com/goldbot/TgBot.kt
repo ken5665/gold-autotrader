@@ -58,11 +58,24 @@ object TgBot {
      * Commands typed in the user's group: /stop /start /status /pnl /help.
      * Only messages from the linked group are obeyed.
      */
+    fun pollStatus(ctx: Context): String {
+        val p = prefs(ctx); val ok = p.getLong("poll_ok_at", 0); val err = p.getString("poll_err", "") ?: ""
+        return "Telegram รับคำสั่ง: " + when {
+            err.contains("Conflict", true) -> "⚠️ มีอีกโปรแกรมใช้บอทตัวนี้อยู่ (ถอนแอปซ้ำ/เครื่องอื่นที่ใส่ token เดียวกัน)"
+            err.isNotEmpty() -> "⚠️ $err"
+            ok == 0L -> "ยังไม่เริ่ม"
+            else -> "✅ เช็คล่าสุด ${(System.currentTimeMillis() - ok) / 1000} วินาทีที่แล้ว"
+        }
+    }
+
     fun poll(ctx: Context) {
         if (!ready(ctx)) return
         val p = prefs(ctx)
         val off = p.getLong("bot_offset", 0)
-        val res = call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\"]"))
+        val res = try { call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\"]")) }
+            catch (e: Exception) { p.edit().putString("poll_err", e.javaClass.simpleName).apply(); return }
+        if (!res.optBoolean("ok", true)) { p.edit().putString("poll_err", res.optString("description")).apply(); return }
+        p.edit().putLong("poll_ok_at", System.currentTimeMillis()).putString("poll_err", "").apply()
         val arr = res.optJSONArray("result") ?: return
         var next = off
         for (i in 0 until arr.length()) {
