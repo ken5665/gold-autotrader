@@ -174,7 +174,7 @@ class SignalService : Service() {
             if (!force && (!Session.open(now) || p.getInt("brief_day", -1) == day || !TgBot.ready(ctx))) return ""
             val r = lastBrain ?: return "ยังไม่มีข้อมูลตลาด"
             val msg = Store(ctx).let { s -> DailyBrief.build(day, s.balance, r.mainTrend, planText(ctx), News.upcoming(ctx), s.targetUsd(),
-                chartText(ctx, r), NewsBrain.today(News.events(ctx), now)) }
+                chartText(ctx, r), NewsBrain.today(News.events(ctx), now), NightLab.lastReport(ctx).takeIf { p.getInt("lab_day", 0) == day } ?: "") }
             if (force) { p.edit().putInt("brief_day", day).apply(); return msg }
             if (TgBot.sendOk(ctx, msg)) p.edit().putInt("brief_day", day).apply()   // retried next minute if Telegram failed
             return msg

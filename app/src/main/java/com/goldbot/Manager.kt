@@ -57,6 +57,7 @@ object Manager {
         val p = prefs(ctx); val now = System.currentTimeMillis()
         watchdog(ctx, now)
         weekly(ctx, now)
+        try { NightLab.maybeStart(ctx) } catch (_: Exception) {}
         if (busy || AutoTrader.busy()) return
         val list = tracked(ctx)
         // strict mode: look for hand-opened trades shortly after the user leaves MT5, and every 2 hours anyway

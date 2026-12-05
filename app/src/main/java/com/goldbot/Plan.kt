@@ -259,7 +259,7 @@ object DailyBrief {
     fun luckyNumber(day: Int): Int = (Math.floorMod(day.toLong() * 2654435761L, 100L)).toInt()
 
     fun build(day: Int, balance: Double, main: MainTrend, plan: String, news: String, goal: Double = 0.0,
-              chart: String = "", newsToday: String = ""): String {
+              chart: String = "", newsToday: String = "", lab: String = ""): String {
         val rnd = java.util.Random(day.toLong() * 31 + 7)
         val q = quotes[rnd.nextInt(quotes.size)]
         val f1 = fortunes[rnd.nextInt(fortunes.size)]
@@ -284,6 +284,7 @@ object DailyBrief {
             append("• ชีวิต: $g\n\n")
             append("🔍 เช็คก่อนเทรด\n• พอร์ต: $%.2f\n• เทรนด์หลัก: ${main.th}\n• ข่าวแรง USD: $news\n• เวลาเทรด: 08:00–00:00\n\n".format(balance))
             if (chart.isNotBlank()) append("📈 วิเคราะห์กราฟ 08:00\n$chart\n\n")
+            if (lab.isNotBlank()) append(lab.lines().let { l -> l.first() + "\n" + l.last() } + "\n\n")
             if (newsToday.isNotBlank()) append("📰 ข่าววันนี้ (บอทจะวิเคราะห์ละเอียดก่อนข่าว 30 นาที)\n$newsToday\n\n")
             append(plan)
             append("\n\n💪 สู้ ๆ นะครับ วันนี้เป็นวันที่ดีของคุณ ✨")
@@ -754,5 +755,77 @@ object NewsLab {
             stats.joinToString("\n") { s -> "%s %s: %d ไม้ · ชนะ %.0f%% · เฉลี่ย %+.2fR · PF %.2f → %s".format(if (s.passed) "✅" else "❌", th[s.name], s.n, s.win * 100, s.avgR, s.pf,
                 when { s.passed -> "ผ่าน เปิดเทรดข่าวท่านี้"; s.n < 20 -> "ไม้น้อยไป (<20) ยังสรุปไม่ได้"; s.avgR <= 0 -> "ขาดทุนหลังหักต้นทุน"; else -> "ชนะไม่ถึง 70%" }) } +
             "\n(บอทเทรดข่าวเองเฉพาะท่าที่ผ่าน: ชนะ ≥70% และกำไรเฉลี่ยเป็นบวก จากอย่างน้อย 20 ไม้)"
+    }
+}
+
+/**
+ * "ห้องวิจัยกลางคืน": walk-forward research. A candidate setting is judged only on data the brain had not
+ * seen yet: for each fold, stats(run up to split + 15 %) − stats(run up to split) — the brain is causal, so the
+ * trades before the split are identical in both runs and the difference is exactly the unseen period.
+ * A change is adopted only if it beats the current setting out of sample, has enough trades, and still makes
+ * money with doubled costs.
+ */
+data class LabStat(val trades: Int, val wins: Int, val r: Double) {
+    val exp get() = if (trades > 0) r / trades else 0.0
+    operator fun plus(o: LabStat) = LabStat(trades + o.trades, wins + o.wins, r + o.r)
+}
+data class LabCand(val name: String, val apply: (BrainCfg) -> BrainCfg)
+data class LabResult(val name: String, val stat: LabStat)
+
+object Lab {
+    val FOLDS = listOf(0.55, 0.70, 0.85)
+
+    fun candidates(base: BrainCfg): List<LabCand> = listOf(
+        LabCand("สภาโหวต ≥3") { it.copy(councilMin = 3) }, LabCand("สภาโหวต ≥4") { it.copy(councilMin = 4) },
+        LabCand("สภาโหวต ≥6") { it.copy(councilMin = 6) },
+        LabCand("TP1 0.8R") { it.copy(tp1R = 0.8) }, LabCand("TP1 1.3R") { it.copy(tp1R = 1.3) },
+        LabCand("TP2 1.5R") { it.copy(tp2R = 1.5) }, LabCand("TP2 2.5R") { it.copy(tp2R = 2.5) }, LabCand("TP2 3R") { it.copy(tp2R = 3.0) },
+        LabCand("SL ขั้นต่ำ 0.6 ATR") { it.copy(minSlAtr = 0.6) }, LabCand("SL ขั้นต่ำ 1.2 ATR") { it.copy(minSlAtr = 1.2) },
+        LabCand("SL ขั้นต่ำ 1.5 ATR") { it.copy(minSlAtr = 1.5) },
+        LabCand("เทรดเฉพาะ 14:00–00:00") { it.copy(sessStartH = 14) },
+        LabCand("Quant veto 0") { it.copy(quantVeto = 0.0) }, LabCand("Quant veto 0.2") { it.copy(quantVeto = 0.2) },
+    ).filter { c -> c.apply(base) != base }
+
+    private fun stat(r: BrainResult) = LabStat(r.trades, r.wins, r.totalR)
+
+    /** Out-of-sample stats of one setting over all folds. */
+    fun walkForward(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, cfg: BrainCfg): LabStat {
+        var total = LabStat(0, 0, 0.0)
+        for (f in FOLDS) {
+            val a = (cs.size * f).toInt(); val b = minOf(cs.size, (cs.size * (f + 0.15)).toInt())
+            val seen = stat(Brain(cfg).run(cs.subList(0, a), c1, c2, eur))
+            val upto = stat(Brain(cfg).run(cs.subList(0, b), c1, c2, eur))
+            total += LabStat(upto.trades - seen.trades, upto.wins - seen.wins, upto.r - seen.r)
+        }
+        return total
+    }
+
+    data class Verdict(val base: LabStat, val tested: List<LabResult>, val pick: LabResult?, val why: String)
+
+    /** Tests candidates until [deadline]; returns the best one that passes every gate, or none. */
+    fun search(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, base: BrainCfg,
+               deadline: Long = Long.MAX_VALUE, minTrades: Int = 20, progress: (String) -> Unit = {}): Verdict {
+        val b = walkForward(cs, c1, c2, eur, base)
+        val tested = ArrayList<LabResult>()
+        for (c in candidates(base)) {
+            if (System.currentTimeMillis() > deadline) break
+            progress(c.name)
+            tested.add(LabResult(c.name, walkForward(cs, c1, c2, eur, c.apply(base))))
+        }
+        val ok = tested.filter { it.stat.trades >= minTrades && it.stat.exp > b.exp + 0.05 && it.stat.r > b.r }.sortedByDescending { it.stat.r }
+        for (best in ok) {
+            val cand = candidates(base).first { it.name == best.name }.apply(base)
+            val stress = Brain(cand.copy(cost = cand.cost * 2)).run(cs, c1, c2, eur)
+            if (stress.totalR > 0) return Verdict(b, tested, best, "ชนะค่าเดิมบนข้อมูลที่ไม่เคยเห็น และยังกำไรเมื่อคิดค่าใช้จ่าย ×2")
+        }
+        return Verdict(b, tested, null, if (ok.isEmpty()) "ไม่มีค่าไหนชนะค่าปัจจุบันบนข้อมูลที่ไม่เคยเห็นอย่างมีนัย — คงค่าเดิม" else "ค่าที่ดีกว่าขาดทุนเมื่อคิดค่าใช้จ่าย ×2 — คงค่าเดิม")
+    }
+
+    fun report(v: Verdict, minutes: Long): String {
+        val sb = StringBuilder("🌙 ห้องวิจัยกลางคืน (ใช้เวลา $minutes นาที, ทดสอบ ${v.tested.size} แบบ แบบ walk-forward 3 รอบ)\n")
+        sb.append("ค่าปัจจุบัน: %d ไม้ · ชนะ %.0f%% · เฉลี่ย %+.2fR (ข้อมูลที่บอทไม่เคยเห็น)\n".format(v.base.trades, if (v.base.trades > 0) v.base.wins * 100.0 / v.base.trades else 0.0, v.base.exp))
+        v.tested.sortedByDescending { it.stat.r }.take(5).forEach { sb.append("• %s: %d ไม้ %+.2fR/ไม้\n".format(it.name, it.stat.trades, it.stat.exp)) }
+        sb.append(if (v.pick != null) "✅ ปรับใช้: ${v.pick.name} — ${v.why}\n(จะย้อนกลับเองถ้าผลจริง 2 สัปดาห์แย่ลง)" else "➖ ${v.why}")
+        return sb.toString()
     }
 }
