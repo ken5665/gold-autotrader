@@ -121,15 +121,38 @@ class SignalService : Service() {
                     val cs = try { Market.candles("1m", 180) } catch (_: Exception) { emptyList() }
                     if (cs.isNotEmpty() && TgBot.sendOk(ctx, NewsBrain.postGroup(evs, cs, main, lastLiq, off))) {
                         sent.add(kPost)
-                        // the free calendar has no actual figures: let the AI look them up (only with a Claude key)
-                        AiBrain.quick(ctx, "คุณคือนักวิเคราะห์ข่าวเศรษฐกิจ ค้นเว็บหาตัวเลขจริงที่เพิ่งประกาศ ตอบภาษาไทย ข้อความล้วน ไม่เกิน 6 บรรทัด",
-                            "ข่าวสหรัฐที่เพิ่งออก: " + evs.joinToString(" · ") { "${it.title} (คาด ${it.forecast} ก่อน ${it.previous})" } +
-                                "\nบอกตัวเลขจริงแต่ละตัว ดีกว่า/แย่กว่าคาด และสรุปว่ากระทบดอลลาร์และทองทางไหน")?.let { TgBot.sendOk(ctx, "📊 ตัวเลขจริง (AI ค้นเว็บ)\n$it") }
+                        // (actual figures are looked up at +3 min by the live updates)
                     }
                 }
             }
-            p.edit().putString("news_sent", sent.takeLast(40).joinToString(",")).apply()
+            // minute-by-minute updates around every release (high: −10, −1, +1, +3, +5, +30 · medium: −5, +5)
+            for ((t, evs0) in News.eventsAll(ctx).groupBy { it.t }) {
+                val high = evs0.any { it.impact == "High" }
+                for ((stage, d) in NewsBrain.stages(high)) {
+                    val at = t + d; val k = "$stage@$t"
+                    if (k in sent || now < at || now - at > (if (stage == "T-1") 50_000L else 3 * 60_000L)) continue
+                    val px = Market.price() ?: continue
+                    val m1 = try { Market.candles("1m", 60) } catch (_: Exception) { emptyList() }
+                    val pre = m1.lastOrNull { it.ct <= t }?.c ?: Double.NaN
+                    val after = m1.filter { it.t >= t }
+                    val hi = maxOf(after.maxOfOrNull { it.h } ?: px, px); val lo = minOf(after.minOfOrNull { it.l } ?: px, px)
+                    val back = if (stage == "T-1") 5 else 30
+                    val move = m1.lastOrNull { it.ct <= now - back * 60_000L }?.let { px - it.c } ?: Double.NaN
+                    if (stage.startsWith("T+") && pre.isNaN()) continue
+                    if (TgBot.sendOk(ctx, NewsBrain.live(stage, evs0, px, pre, hi, lo, move, lastLiq, off, main))) sent.add(k)
+                    // actual figures at +3 min (only with a Claude key)
+                    if (stage == "T+3") Thread {
+                        AiBrain.quick(ctx, "คุณคือนักวิเคราะห์ข่าวเศรษฐกิจ ค้นเว็บหาตัวเลขจริงที่เพิ่งประกาศ ตอบภาษาไทย ข้อความล้วน ไม่เกิน 6 บรรทัด",
+                            "ข่าวสหรัฐที่เพิ่งออก: " + evs0.joinToString(" · ") { "${it.title} (คาด ${it.forecast} ก่อน ${it.previous})" } +
+                                "\nบอกตัวเลขจริงแต่ละตัว ดีกว่า/แย่กว่าคาด และกระทบดอลลาร์และทองทางไหน ถ้ายังหาไม่เจอให้บอกตรง ๆ")?.let { TgBot.sendOk(ctx, "📊 ตัวเลขจริง (AI ค้นเว็บ)\n$it") }
+                    }.start()
+                }
+            }
+            p.edit().putString("news_sent", sent.takeLast(80).joinToString(",")).apply()
         }
+
+        /** True when a release is close: the loop then runs every 10 s so the −1 / +1 minute updates are on time. */
+        fun newsClose(ctx: Context): Boolean { val now = System.currentTimeMillis(); return News.eventsAll(ctx).any { it.t - now in -35 * 60_000L..12 * 60_000L } }
 
         /** /news: today's list plus the analysis of the next release. */
         fun newsText(ctx: Context): String {
@@ -321,6 +344,7 @@ class SignalService : Service() {
 
     private fun loop() {
         val st = Store(this)
+        var lastCheckAt = 0L
         while (alive && st.running) {
             // news, morning message and Telegram commands must not depend on the price feed working
             try { News.refresh(this) } catch (_: Exception) {}
@@ -328,7 +352,8 @@ class SignalService : Service() {
             try { TgBot.poll(this) } catch (_: Exception) {}
             try { Manager.tick(this) } catch (_: Exception) {}
             try {
-                if (goldMarketOpen()) {
+                if (goldMarketOpen() && System.currentTimeMillis() - lastCheckAt >= 55_000L) {
+                    lastCheckAt = System.currentTimeMillis()
                     checkOnce(this, notifyNew = true)
                     try { morningBrief(this, false) } catch (_: Exception) {}
                 } else {
@@ -339,7 +364,8 @@ class SignalService : Service() {
                 Thread.sleep(20_000)
                 continue
             }
-            Thread.sleep(60_000)
+            // near a release run every 10 s so the last-minute and first-minute updates land on time
+            Thread.sleep(if (try { newsClose(this) } catch (_: Exception) { false }) 10_000L else 60_000L)
         }
         stopSelf()
     }

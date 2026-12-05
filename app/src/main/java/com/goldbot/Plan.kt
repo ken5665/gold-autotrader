@@ -341,7 +341,7 @@ object MoneyCalc {
 }
 
 /** One high-impact USD calendar event. */
-data class NewsEvent(val t: Long, val title: String, val forecast: String, val previous: String)
+data class NewsEvent(val t: Long, val title: String, val forecast: String, val previous: String, val impact: String = "High")
 
 /**
  * "สมองวิเคราะห์ข่าว": what the release is, what the market expects, how gold usually reacts,
@@ -482,6 +482,72 @@ object NewsBrain {
         sb.append("• บอทกลับมาหาไม้หลังพ้น 30 นาทีจากเวลาข่าว และยังเช็คลิสต์ครบทุกไม้")
         return sb.toString()
     }
+
+    /**
+     * Live updates around a release. stage: T-10, T-5, T-1, T+1, T+3, T+5, T+30.
+     * pre = price just before the release (NaN before it), hi/lo = range since the release, move = price change
+     * over the last few minutes (before the release).
+     */
+    fun live(stage: String, evs: List<NewsEvent>, price: Double, pre: Double, hi: Double, lo: Double, move: Double,
+             lq: LiqMap?, off: Double, main: MainTrend): String {
+        val list = evs.sortedBy { rank(it.title) }; val e = list.first(); val i = info(e.title)
+        val names = list.joinToString(" + ") { info(it.title).th }
+        val medium = list.all { it.impact != "High" }
+        fun px(v: Double) = "%.2f".format(v + off)
+        fun pts(v: Double) = "%+.0f จุด".format(v * 100)
+        val atr = lq?.atr ?: 1.0
+        val sb = StringBuilder()
+        val tag = if (medium) "ข่าวกลาง" else "ข่าวแรง"
+        when (stage) {
+            "T-10", "T-5" -> {
+                sb.append("⏳ อีก ${stage.drop(2)} นาที $tag USD (${hhmm(e.t)} น.): $names\n")
+                sb.append("ราคาตอนนี้ ${px(price)}" + (if (!move.isNaN()) " (${pts(move)} ใน 30 นาที)" else "") + "\n")
+                lq?.above()?.let { sb.append("สต็อปบน ${it.first} ${px(it.second)}\n") }
+                lq?.below()?.let { sb.append("สต็อปล่าง ${it.first} ${px(it.second)}\n") }
+                sb.append(if (medium) "ข่าวกลางมักขยับ 100–300 จุด — ระวังไม้ที่ SL แคบ" else "บอทหยุดเปิดไม้ใหม่แล้ว · ไม้ของบอทใน MT5 ถูกปิดก่อนข่าว")
+            }
+            "T-1" -> {
+                sb.append("⏱️ 1 นาทีสุดท้ายก่อน $names (${hhmm(e.t)} น.)\n")
+                sb.append("ราคา ${px(price)}" + (if (!move.isNaN()) " · 5 นาทีล่าสุด ${pts(move)}" else "") + "\n")
+                if (!move.isNaN() && abs(move) > atr * 0.3) sb.append(if (move > 0) "ตลาดเอียงขึ้นก่อนข่าว (เก็งว่าออกมาแย่ต่อดอลลาร์)\n" else "ตลาดเอียงลงก่อนข่าว (เก็งว่าออกมาดีต่อดอลลาร์)\n")
+                val up = lq?.above(); val dn = lq?.below()
+                when (i.usdUp) {
+                    1 -> { sb.append("🔺 ตัวเลขต่ำกว่าคาด → ทองมักพุ่ง" + (up?.let { " ไปทดสอบ ${px(it.second)}" } ?: "") + "\n"); sb.append("🔻 สูงกว่าคาด → ทองมักลง" + (dn?.let { " ไปทดสอบ ${px(it.second)}" } ?: "") + "\n") }
+                    -1 -> { sb.append("🔺 ตัวเลขสูงกว่าคาด → ทองมักพุ่ง" + (up?.let { " ไปทดสอบ ${px(it.second)}" } ?: "") + "\n"); sb.append("🔻 ต่ำกว่าคาด → ทองมักลง" + (dn?.let { " ไปทดสอบ ${px(it.second)}" } ?: "") + "\n") }
+                    else -> sb.append("🔺 น้ำเสียงผ่อนคลาย → ทองขึ้น · 🔻 น้ำเสียงเข้ม → ทองลง\n")
+                }
+                sb.append("⚠️ อย่ากดตอนนี้: สเปรดถ่าง ราคากระชากทั้งสองทาง")
+            }
+            "T+1", "T+3", "T+5" -> {
+                val m = stage.drop(2)
+                val mv = price - pre
+                val dir = when { mv > atr * 0.4 -> 1; mv < -atr * 0.4 -> -1; else -> 0 }
+                sb.append("⚡ ${if (medium) "ข่าวกลาง" else "ข่าว"}ออกแล้ว $m นาที: $names\n")
+                sb.append("ก่อนข่าว ${px(pre)} → ตอนนี้ ${px(price)} (${pts(mv)})\n")
+                sb.append("เหวี่ยง ${px(lo)}–${px(hi)} (%.0f จุด)\n".format((hi - lo) * 100))
+                sb.append("ทิศ: " + when (dir) { 1 -> "ขึ้น 🔺 (ตลาดมองว่าแย่ต่อดอลลาร์)"; -1 -> "ลง 🔻 (ตลาดมองว่าดีต่อดอลลาร์)"; else -> "ยังไม่เลือกทาง ↔️" } + (if (abs(mv) > atr * 2) " · แรงมาก 💥" else "") + "\n")
+                if (hi - pre > atr && price < pre + (hi - pre) * 0.4) sb.append("👀 พุ่งขึ้นแล้วตบกลับ = ขึ้นไม่พ้น → ระวังลงต่อ\n")
+                if (pre - lo > atr && price > pre - (pre - lo) * 0.4) sb.append("👀 ทุบลงแล้วเด้งกลับ = ลงไม่พ้น → ระวังขึ้นต่อ\n")
+                sb.append(if (stage == "T+5") "อย่าไล่ราคา — รอสรุปเต็ม 15 นาทีหลังข่าว" else "อัปเดตถัดไปอีก ${if (stage == "T+1") 2 else 2} นาที")
+            }
+            "T+30" -> {
+                val mv = price - pre
+                sb.append("🧭 30 นาทีหลัง $names\nก่อนข่าว ${px(pre)} → ตอนนี้ ${px(price)} (${pts(mv)}) · กรอบหลังข่าว ${px(lo)}–${px(hi)}\n")
+                sb.append(when {
+                    mv > atr && main.dir >= 0 -> "ทิศหลังข่าวขึ้น และไปทางเดียวกับเทรนด์หลัก — รอย่อเข้าแนวแล้วตาม"
+                    mv < -atr && main.dir <= 0 -> "ทิศหลังข่าวลง และไปทางเดียวกับเทรนด์หลัก — รอเด้งขึ้นไม่พ้นแล้วตาม"
+                    abs(mv) <= atr -> "ราคากลับมาใกล้จุดก่อนข่าว — ข่าวถูกกลืนแล้ว กลับไปเทรดตามแผนเดิม"
+                    else -> "ข่าวดันสวนเทรนด์หลัก (${main.th}) — มักเป็นแค่กวาดสต็อป รอสัญญาณขึ้นไม่พ้น/ลงไม่พ้นที่ขอบ ${px(if (mv > 0) hi else lo)}"
+                } + "\nบอทกลับมาหาไม้ได้แล้ว (ยังเช็คลิสต์ครบทุกไม้)")
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Which live stages each release gets: high impact → 7 updates, medium → 2. */
+    fun stages(high: Boolean): List<Pair<String, Long>> = if (high)
+        listOf("T-10" to -10L, "T-1" to -1L, "T+1" to 1L, "T+3" to 3L, "T+5" to 5L, "T+30" to 30L).map { it.first to it.second * 60_000L }
+    else listOf("T-5" to -5L, "T+5" to 5L).map { it.first to it.second * 60_000L }
 
     /** Short list of today's releases for the morning message. */
     fun today(events: List<NewsEvent>, now: Long): String {

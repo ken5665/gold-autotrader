@@ -12,6 +12,16 @@ object Market {
     private val hosts = listOf("https://data-api.binance.vision", "https://api.binance.com")
 
     /** Closed candles only (the still-forming candle is dropped). */
+    /** Live last trade price (not a closed candle) — used for the minute-by-minute news updates. */
+    fun price(symbol: String = "PAXGUSDT"): Double? {
+        for (h in hosts) try {
+            val con = URL("$h/api/v3/ticker/price?symbol=$symbol").openConnection() as HttpURLConnection
+            con.connectTimeout = 8000; con.readTimeout = 8000
+            return org.json.JSONObject(con.inputStream.bufferedReader().use { it.readText() }).getString("price").toDouble()
+        } catch (_: Exception) {}
+        return null
+    }
+
     fun candles(interval: String, limit: Int = 1000, symbol: String = "PAXGUSDT", endTime: Long? = null): List<Candle> {
         var last: Exception? = null
         for (h in hosts) {

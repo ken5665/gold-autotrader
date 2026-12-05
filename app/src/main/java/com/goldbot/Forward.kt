@@ -43,7 +43,7 @@ object News {
     fun refresh(ctx: Context) {
         val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
-        if (now - p.getLong("news_at2", 0) < 3 * 3600_000L) return
+        if (now - p.getLong("news_at3", 0) < 3 * 3600_000L) return
         if (now - p.getLong("news_fail_at", 0) < 10 * 60_000L) return
         try {
             val con = URL(FEED).openConnection() as java.net.HttpURLConnection
@@ -56,12 +56,13 @@ object News {
             val out = JSONArray()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                if (o.optString("impact") != "High" || o.optString("country") != "USD") continue
+                val imp = o.optString("impact")
+                if ((imp != "High" && imp != "Medium") || o.optString("country") != "USD") continue
                 val t = try { f.parse(o.getString("date"))?.time } catch (_: Exception) { null } ?: continue
-                out.put(JSONObject().put("t", t).put("title", o.optString("title"))
+                out.put(JSONObject().put("t", t).put("title", o.optString("title")).put("impact", imp)
                     .put("forecast", o.optString("forecast")).put("previous", o.optString("previous")))
             }
-            p.edit().putString("news_auto", out.toString()).putLong("news_at2", now).putString("news_err", "").apply()
+            p.edit().putString("news_auto", out.toString()).putLong("news_at3", now).putString("news_err", "").apply()
             NewsAlarm.schedule(ctx, events(ctx).map { it.t }.distinct().filter { it > now })
         } catch (e: Exception) {
             p.edit().putLong("news_fail_at", now).putString("news_err", e.javaClass.simpleName + " " + (e.message ?: "")).apply()
@@ -71,7 +72,7 @@ object News {
     /** One line for the dashboard and /news. */
     fun status(ctx: Context): String {
         val p = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
-        val ok = p.getLong("news_at2", 0); val err = p.getString("news_err", "") ?: ""
+        val ok = p.getLong("news_at3", 0); val err = p.getString("news_err", "") ?: ""
         val f = SimpleDateFormat("EEE HH:mm", Locale("th"))
         return when {
             ok == 0L -> "⚠️ ยังดึงปฏิทินข่าวไม่สำเร็จ" + (if (err.isNotEmpty()) " ($err)" else "")
@@ -80,22 +81,26 @@ object News {
         }
     }
 
-    fun events(ctx: Context): List<NewsEvent> {
+    /** High-impact USD releases (what the trading rules react to). */
+    fun events(ctx: Context): List<NewsEvent> = eventsAll(ctx).filter { it.impact == "High" }
+
+    /** High + medium impact USD releases (live updates). */
+    fun eventsAll(ctx: Context): List<NewsEvent> {
         val a = JSONArray(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getString("news_auto", "[]"))
         return (0 until a.length()).map { a.getJSONObject(it) }
-            .map { NewsEvent(it.getLong("t"), it.optString("title"), it.optString("forecast"), it.optString("previous")) }
+            .map { NewsEvent(it.getLong("t"), it.optString("title"), it.optString("forecast"), it.optString("previous"), it.optString("impact", "High")) }
     }
 
     fun times(ctx: Context): List<Long> {
         val a = JSONArray(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getString("news_auto", "[]"))
-        return (0 until a.length()).map { a.getJSONObject(it).getLong("t") }
+        return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("impact", "High") == "High" }.map { it.getLong("t") }
     }
 
     fun upcoming(ctx: Context, n: Int = 3): String {
         val a = JSONArray(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getString("news_auto", "[]"))
         val now = System.currentTimeMillis()
         val f = SimpleDateFormat("EEE HH:mm", Locale("th"))
-        return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.getLong("t") > now }
+        return (0 until a.length()).map { a.getJSONObject(it) }.filter { it.getLong("t") > now && it.optString("impact", "High") == "High" }
             .sortedBy { it.getLong("t") }.take(n)
             .joinToString(" · ") { f.format(java.util.Date(it.getLong("t"))) + " " + it.getString("title") }
             .ifEmpty { "—" }
