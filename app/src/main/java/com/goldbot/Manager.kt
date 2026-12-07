@@ -95,7 +95,7 @@ object Manager {
 
     private fun run(ctx: Context, task: () -> Unit) {
         busy = true
-        AutoTrader.runExclusive { try { task() } catch (_: Exception) {} finally { busy = false } }
+        AutoTrader.runExclusive { try { task() } catch (_: Exception) {} finally { busy = false; ScreenService.botLeftAt = System.currentTimeMillis() } }
     }
 
     /** Read MT5 and reconcile: real balance, closed trades → journal + message, the real open price of new trades. */
@@ -103,6 +103,9 @@ object Manager {
         val p = prefs(ctx); val now = System.currentTimeMillis()
         p.edit().putLong("last_sync", now).putLong("sync_due", Long.MAX_VALUE).apply()
         val snap = Mt5.snapshot(ctx, withQuote = true)
+        // a background check: leave MT5 afterwards so it does not stay open on screen
+        if (ScreenService.userMt5At < now - 60_000L) try { ScreenService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) } catch (_: Exception) {}
+        ScreenService.botLeftAt = System.currentTimeMillis()
         if (snap.error != null) return "⚠️ ซิงก์ MT5 ไม่ได้: ${snap.error}"
         snap.account?.let { AutoTrader.recordEquity(ctx, it.balance); p.edit().putFloat("mt5_equity", it.equity.toFloat()).putLong("mt5_at", now).apply() }
         snap.quote?.let { q ->

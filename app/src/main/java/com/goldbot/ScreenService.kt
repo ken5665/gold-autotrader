@@ -15,6 +15,8 @@ class ScreenService : AccessibilityService() {
 
     companion object {
         @Volatile var userMt5At = 0L
+        /** when the bot last finished an MT5 visit (events right after it are MT5 itself, not the user) */
+        @Volatile var botLeftAt = 0L
         @Volatile var instance: ScreenService? = null
         var lastPackage: String = ""
 
@@ -33,7 +35,13 @@ class ScreenService : AccessibilityService() {
         event?.packageName?.let {
             lastPackage = it.toString()
             // the user (not the bot) is in MT5: remember it, so the strict mode checks for hand-opened trades afterwards
-            if (lastPackage == "net.metaquotes.metatrader5" && !AutoTrader.busy()) userMt5At = System.currentTimeMillis()
+            // only real user actions count (taps, scrolls, screen changes) — MT5 refreshing prices after the bot's own
+            // visit used to look like "the user was in MT5" and made the bot reopen MT5 again and again
+            val userAction = event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
+                event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            if (AutoTrader.busy()) botLeftAt = System.currentTimeMillis()
+            if (lastPackage == "net.metaquotes.metatrader5" && userAction && !AutoTrader.busy() && System.currentTimeMillis() - botLeftAt > 20_000L)
+                userMt5At = System.currentTimeMillis()
         }
     }
 
