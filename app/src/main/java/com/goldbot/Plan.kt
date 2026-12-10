@@ -422,6 +422,7 @@ object NewsBrain {
         }
         sb.append("\n🧭 ภาพรวมที่ตลาดคาด: " + when { score > 0 -> "ดอลลาร์แข็ง → ทองมีแรงกดดัน ⬇️"; score < 0 -> "ดอลลาร์อ่อน → ทองมีแรงหนุน ⬆️"; else -> "ก้ำกึ่ง → ตัวเลขจริงเทียบกับคาดการณ์จะชี้ทาง" } + "\n")
         sb.append("⚠️ ราคามักไปทางที่ \"ผิดจากคาด\" — ถ้าตัวเลขจริงออกมาตรงข้ามกับที่ตลาดคาด ราคาจะวิ่งแรง\n")
+        list.firstOrNull { info(it.title).usdUp != 0 && !num(it.forecast).isNaN() }?.let { sb.append(scenarioText(it, main, lq, off)).append("\n") }
         if (lq != null) {
             val up = lq.above(); val dn = lq.below()
             sb.append("\n💧 ช่วงข่าวทองมักเหวี่ยง %.0f–%.0f จุด กวาดสต็อปทั้งสองฝั่งก่อนเลือกทาง\n".format(lq.atr * 300, lq.atr * 600))
@@ -432,6 +433,51 @@ object NewsBrain {
         sb.append("• ไม้ที่บอทเปิดใน MT5 จะถูกปิดอัตโนมัติก่อนข่าว 20 นาที (ไม้ที่คุณเปิดเอง ให้ตัดสินใจเอง)\n")
         sb.append("• หลังข่าว 15 นาที จะส่งสรุปว่าราคาตอบสนองยังไง แล้วค่อยหาจังหวะตามสไตล์ \"ขึ้นไม่พ้นแล้วตบลง\"\n")
         sb.append("• เทรนด์หลักตอนนี้: ${main.th}")
+        return sb.toString()
+    }
+
+    data class Scenario(val name: String, val cond: String, val goldDir: Int, val prob: Int, val target: String, val plan: String)
+
+    /** How far from the forecast counts as a surprise: 0.1 for percentages, else 10% of the forecast (min 20K for job numbers). */
+    fun surpriseBand(e: NewsEvent): Double {
+        val f = num(e.forecast)
+        return if (e.forecast.contains("%")) 0.1 else if (f.isNaN()) Double.NaN else maxOf(kotlin.math.abs(f) * 0.10, if (kotlin.math.abs(f) >= 1e4) 2e4 else 0.0)
+    }
+
+    /**
+     * Three most likely outcomes for the headline release: hotter than forecast, in line, softer.
+     * Probabilities are rules of thumb (about half of big US releases land near the forecast), tilted 5 points toward the
+     * side the main trend already favours. They describe likelihood, not certainty.
+     */
+    fun scenarios(e: NewsEvent, main: MainTrend, lq: LiqMap?, off: Double): List<Scenario> {
+        val i = info(e.title); val f = num(e.forecast); val band = surpriseBand(e)
+        if (i.usdUp == 0 || f.isNaN() || band.isNaN()) return emptyList()
+        fun fmt(v: Double) = if (e.forecast.contains("%")) "%.1f%%".format(v) else if (kotlin.math.abs(v) >= 1e3) "%.0fK".format(v / 1e3) else "%.2f".format(v)
+        // goldDir when the number comes out HIGH
+        val highGold = -i.usdUp
+        var pHigh = 27; var pLow = 28; val pMid = 45
+        if (main.dir == highGold) { pHigh += 5; pLow -= 5 } else if (main.dir == -highGold) { pHigh -= 5; pLow += 5 }
+        fun tgt(dir: Int): String {
+            if (lq == null) return "—"
+            val lv = lq.levels().filter { if (dir > 0) it.third && it.second > lq.price else !it.third && it.second < lq.price }
+                .sortedBy { kotlin.math.abs(it.second - lq.price) }.take(2)
+            return if (lv.isEmpty()) "ไม่มีแนวใกล้ ๆ — ระวังวิ่งยาว" else lv.joinToString(" → ") { "${it.first} %.2f".format(it.second + off) }
+        }
+        fun plan(dir: Int) = if (main.dir == dir) "ตามเทรนด์หลัก: รอ 5–15 นาทีให้ไส้แรกจบ แล้วหาจังหวะย่อตามทาง ${if (dir > 0) "BUY" else "SELL"}"
+            else "สวนเทรนด์หลัก: มักวิ่งไปกวาดสต็อปแล้วกลับ — อย่าไล่ราคา รอดูว่า \"ขึ้นไม่พ้นแล้วตบลง\" หรือไม่"
+        val hi = Scenario("${if (highGold < 0) "🔻" else "🔺"} ออกสูงกว่าคาด", "ตัวเลข ≥ ${fmt(f + band)}", highGold, pHigh, tgt(highGold), plan(highGold))
+        val mid = Scenario("↔️ ออกตามคาด", if (e.forecast.contains("%")) "ตัวเลข = ${fmt(f)} ตรงคาด" else "ตัวเลข ${fmt(f - band)} ถึง ${fmt(f + band)}", 0, pMid,
+            "เหวี่ยงสองฝั่ง กวาด ${tgt(1).substringBefore(" →")} / ${tgt(-1).substringBefore(" →")} แล้วกลับเข้ากรอบ",
+            "ไส้ยาวทั้งสองทางแล้วกลับไปตามเทรนด์หลัก (${main.th}) — ห้ามเข้าตอนแท่งแรก")
+        val lo = Scenario("${if (-highGold < 0) "🔻" else "🔺"} ออกต่ำกว่าคาด", "ตัวเลข ≤ ${fmt(f - band)}", -highGold, pLow, tgt(-highGold), plan(-highGold))
+        return listOf(hi, mid, lo).sortedByDescending { it.prob }
+    }
+
+    fun scenarioText(e: NewsEvent, main: MainTrend, lq: LiqMap?, off: Double): String {
+        val sc = scenarios(e, main, lq, off); if (sc.isEmpty()) return ""
+        val sb = StringBuilder("\n🎯 3 ฉากทัศน์ที่เป็นไปได้มากที่สุด (${info(e.title).th})\n")
+        for ((k, c) in sc.withIndex()) sb.append("\n${k + 1}) ${c.name} — โอกาส ~${c.prob}%\n   เงื่อนไข: ${c.cond}\n   ทอง: ${when (c.goldDir) { 1 -> "ขึ้น ⬆️"; -1 -> "ลง ⬇️"; else -> "เหวี่ยงแล้วกลับ ↕️" }} · เป้า/แนว: ${c.target}\n   แผน: ${c.plan}\n")
+        sb.append("\n(โอกาสเป็นตัวเลขประมาณจากสถิติทั่วไป ไม่ใช่คำทำนาย — แท่งแรก 1–3 นาทีมักหลอกทั้งสองทาง)")
         return sb.toString()
     }
 
