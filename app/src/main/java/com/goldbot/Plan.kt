@@ -956,3 +956,118 @@ object TwelveParse {
     /** A feed is usable when its last close is within 3% of the reference price (catches wrong symbol / units). */
     fun sane(cs: List<Candle>, ref: Double?): Boolean = cs.isNotEmpty() && (ref == null || kotlin.math.abs(cs.last().c - ref) <= ref * 0.03)
 }
+
+/** A supply (sell) or demand (buy) zone: the small base candles right before a strong move away. */
+data class SDZone(val tf: String, val demand: Boolean, val lo: Double, val hi: Double, val t: Long, val strength: Double, val tests: Int) {
+    val mid get() = (lo + hi) / 2
+}
+
+data class ZoneEvent(val tf: String, val kind: String, val dir: Int, val zone: SDZone?, val level: Double, val price: Double, val text: String) {
+    /** unique per zone/level and event, for de-duplication */
+    val key get() = "$tf|$kind|${zone?.t ?: level.toLong()}|$dir"
+}
+
+object ZoneScan {
+    fun atr(cs: List<Candle>, end: Int = cs.size, n: Int = 14): Double {
+        val from = maxOf(1, end - n); if (end - from < 1) return (cs.getOrNull(end - 1)?.let { it.h - it.l } ?: 1.0).coerceAtLeast(1e-9)
+        var s = 0.0
+        for (i in from until end) { val c = cs[i]; val pc = cs[i - 1].c; s += maxOf(c.h - c.l, kotlin.math.abs(c.h - pc), kotlin.math.abs(c.l - pc)) }
+        return (s / (end - from)).coerceAtLeast(1e-9)
+    }
+
+    /**
+     * Zones still alive at the end of [cs]: an impulse of ≥ 2 ATR within 3 candles, launched from 1–3 small base candles.
+     * Demand = base under an up-move (low of base → top of base bodies); supply mirrors it. A close 0.1 ATR through the
+     * far side kills a zone; each later visit counts as a test (fresh zones = 0 tests are the strongest).
+     */
+    fun zones(cs: List<Candle>, tf: String): List<SDZone> {
+        val out = ArrayList<SDZone>(); val n = cs.size
+        if (n < 30) return out
+        var i = 16
+        while (i < n - 3) {
+            val a = atr(cs, i); val b = cs[i]
+            val move = cs[i + 2].c - b.o
+            val body = kotlin.math.abs(b.c - b.o)
+            if (kotlin.math.abs(move) >= 2.0 * a && body >= 0.8 * a && kotlin.math.sign(b.c - b.o) == kotlin.math.sign(move)) {
+                val up = move > 0
+                var j = i - 1; val base = ArrayList<Candle>()
+                while (j >= i - 3 && j >= 0 && kotlin.math.abs(cs[j].c - cs[j].o) <= 0.6 * a) { base.add(cs[j]); j-- }
+                if (base.isEmpty()) base.add(cs[i - 1])
+                var lo: Double; var hi: Double
+                if (up) { lo = base.minOf { it.l }; hi = base.maxOf { maxOf(it.o, it.c) } } else { hi = base.maxOf { it.h }; lo = base.minOf { minOf(it.o, it.c) } }
+                if (hi - lo < 0.2 * a) { if (up) hi = lo + 0.2 * a else lo = hi - 0.2 * a }
+                if (hi - lo > 1.5 * a) { if (up) hi = lo + 1.5 * a else lo = hi - 1.5 * a }
+                // life after the impulse
+                var tests = 0; var dead = false; var inside = false
+                for (k in i + 3 until n) {
+                    val c = cs[k]; val ak = atr(cs, k)
+                    if (up && c.c < lo - 0.1 * ak || !up && c.c > hi + 0.1 * ak) { dead = true; break }
+                    val touch = c.l <= hi && c.h >= lo
+                    if (touch && !inside) tests++
+                    inside = touch
+                }
+                if (!dead) out.add(SDZone(tf, up, lo, hi, base.minOf { it.t }, kotlin.math.abs(move) / a, tests))
+                i += 3; continue
+            }
+            i++
+        }
+        // overlapping zones of the same kind: keep the stronger one
+        val kept = ArrayList<SDZone>()
+        for (z in out.sortedByDescending { it.strength }) if (kept.none { it.demand == z.demand && it.lo <= z.hi && z.lo <= it.hi }) kept.add(z)
+        return kept
+    }
+
+    /** Nearest demand at/under the price and supply at/over it, up to [k] each. */
+    fun nearest(zs: List<SDZone>, px: Double, k: Int = 2): Pair<List<SDZone>, List<SDZone>> =
+        zs.filter { it.demand && it.lo <= px }.sortedByDescending { it.hi }.take(k) to zs.filter { !it.demand && it.hi >= px }.sortedBy { it.lo }.take(k)
+
+    /**
+     * What the last closed candle did: REVERSAL (rejection from a zone), BREAK (closed through a zone), TOUCH (first
+     * visit to a fresh zone), SWING (close beyond the 20-candle high/low). Zones come from the candles BEFORE it.
+     */
+    fun events(cs: List<Candle>, tf: String, touches: Boolean = true): List<ZoneEvent> {
+        if (cs.size < 40) return emptyList()
+        val hist = cs.dropLast(1); val b = cs.last(); val p = hist.last(); val a = atr(hist)
+        val ev = ArrayList<ZoneEvent>()
+        val bull = b.c > b.o; val bear = b.c < b.o; val body = kotlin.math.abs(b.c - b.o).coerceAtLeast(a * 0.05)
+        for (z in zones(hist, tf)) {
+            val touched = b.l <= z.hi && b.h >= z.lo
+            if (z.demand) {
+                if (b.c < z.lo - 0.1 * a) ev.add(ZoneEvent(tf, "BREAK", -1, z, z.lo, b.c, "เบรกดีมานลง — แนวรับแตก"))
+                else if (touched && bull && b.c > z.mid && (minOf(b.o, b.c) - b.l >= 1.5 * body || (p.c < p.o && b.c > p.o)))
+                    ev.add(ZoneEvent(tf, "REVERSAL", 1, z, z.hi, b.c, "กลับตัวขึ้นที่ดีมาน (ไส้ล่าง/กลืนกิน)"))
+                else if (touches && touched && z.tests == 0) ev.add(ZoneEvent(tf, "TOUCH", 1, z, z.hi, b.c, "ราคาเข้าโซนดีมานสด (ยังไม่เคยถูกทดสอบ)"))
+            } else {
+                if (b.c > z.hi + 0.1 * a) ev.add(ZoneEvent(tf, "BREAK", 1, z, z.hi, b.c, "เบรกซัพพลายขึ้น — แนวต้านแตก"))
+                else if (touched && bear && b.c < z.mid && (b.h - maxOf(b.o, b.c) >= 1.5 * body || (p.c > p.o && b.c < p.o)))
+                    ev.add(ZoneEvent(tf, "REVERSAL", -1, z, z.lo, b.c, "กลับตัวลงที่ซัพพลาย (ไส้บน/กลืนกิน) — ขึ้นไม่พ้นแล้วตบลง"))
+                else if (touches && touched && z.tests == 0) ev.add(ZoneEvent(tf, "TOUCH", -1, z, z.lo, b.c, "ราคาเข้าโซนซัพพลายสด (ยังไม่เคยถูกทดสอบ)"))
+            }
+        }
+        val w = hist.takeLast(20); val hh = w.maxOf { it.h }; val ll = w.minOf { it.l }
+        if (b.c > hh + 0.05 * a && p.c <= hh) ev.add(ZoneEvent(tf, "SWING", 1, null, hh, b.c, "เบรกเอาท์ High 20 แท่ง"))
+        if (b.c < ll - 0.05 * a && p.c >= ll) ev.add(ZoneEvent(tf, "SWING", -1, null, ll, b.c, "เบรกดาวน์ Low 20 แท่ง"))
+        return ev
+    }
+
+    fun tfName(tf: String) = mapOf("5m" to "M5", "15m" to "M15", "1h" to "H1", "4h" to "H4", "1d" to "D1")[tf] ?: tf
+
+    /** Alert text with a plan sketch: stop beyond the zone, first target at the next opposite zone. */
+    fun alert(e: ZoneEvent, all: List<SDZone>, main: MainTrend, off: Double, atr: Double): String {
+        fun px(v: Double) = "%.2f".format(v + off)
+        val icon = when (e.kind) { "REVERSAL" -> if (e.dir > 0) "🟢" else "🔴"; "BREAK", "SWING" -> if (e.dir > 0) "🚀" else "📉"; else -> "📍" }
+        val sb = StringBuilder("$icon [${tfName(e.tf)}] ${e.text}\n")
+        e.zone?.let { sb.append("โซน ${if (it.demand) "ดีมาน" else "ซัพพลาย"} ${px(it.lo)}–${px(it.hi)} · แรงส่ง %.1f ATR · ทดสอบแล้ว %d ครั้ง\n".format(it.strength, it.tests)) }
+            ?: sb.append("แนว ${px(e.level)}\n")
+        sb.append("ราคาปิด ${px(e.price)} · เทรนด์หลัก: ${main.th}${if (main.dir != 0 && main.dir != e.dir) " ⚠️ สวนเทรนด์" else if (main.dir == e.dir) " ✅ ตามเทรนด์" else ""}\n")
+        if (e.kind != "TOUCH") {
+            val sl = when { e.zone != null && e.kind == "REVERSAL" -> if (e.dir > 0) e.zone.lo - 0.2 * atr else e.zone.hi + 0.2 * atr
+                e.dir > 0 -> e.level - 0.5 * atr; else -> e.level + 0.5 * atr }
+            val (dem, sup) = nearest(all, e.price, 1)
+            val tp = if (e.dir > 0) sup.firstOrNull()?.lo else dem.firstOrNull()?.hi
+            sb.append("ไอเดีย: ${if (e.dir > 0) "BUY" else "SELL"} · SL ~${px(sl)}" + (tp?.let { " · เป้าแรก ${px(it)} (โซนถัดไป)" } ?: "") + "\n")
+            if (e.kind == "BREAK" || e.kind == "SWING") sb.append("เบรกเอาท์มักย่อกลับมาทดสอบ — รอรีเทสต์ดีกว่าไล่ราคา\n")
+        }
+        return sb.toString()
+    }
+}

@@ -356,6 +356,7 @@ class SignalService : Service() {
                 if (goldMarketOpen() && System.currentTimeMillis() - lastCheckAt >= 55_000L) {
                     lastCheckAt = System.currentTimeMillis()
                     checkOnce(this, notifyNew = true)
+                    try { ZoneWatch.tick(this) } catch (_: Exception) {}
                     try { morningBrief(this, false) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"
