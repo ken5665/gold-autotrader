@@ -199,7 +199,14 @@ object AutoTrader {
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
             lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side) || manualOpposite(ctx, r.side), gate(ctx),
-            dayPnl(ctx), st.targetUsd())
+            dayPnl(ctx), st.targetUsd()) + flipCheck(ctx, r.side)
+    }
+
+    /** Soft check: H1/H4 structure turned against this side in the last 12 h (sends the order to the user instead). */
+    private fun flipCheck(ctx: Context, side: Int): List<Check> {
+        val p = prefs(ctx); val at = p.getLong("flip_at_${-side}", 0)
+        if (System.currentTimeMillis() - at > 12 * 3600_000L) return emptyList()
+        return listOf(Check("โครงสร้างกลับหน้า", false, false, "${p.getString("flip_txt_${-side}", "")} เพิ่งกลับไป${if (side > 0) "ขาลง" else "ขาขึ้น"} — ไม้นี้สวนทางใหม่"))
     }
 
     /** Today's realized P/L: equity now (last read from MT5) minus equity at the first read of the day. */

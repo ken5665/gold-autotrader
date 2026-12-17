@@ -31,6 +31,13 @@ object ZoneWatch {
             map[tf] = ZoneScan.zones(cs, tf); lastPrice = cs.last().c
             if (!on(ctx) || !Session.open(now) || now - cs.last().ct > 10 * 60_000L) continue
             val atr = ZoneScan.atr(cs)
+            if (tf == "15m" || tf == "1h" || tf == "4h") Structure.flip(cs, tf)?.let { f ->
+                if (tf == "15m" && f.stage == "CONFIRM") return@let            // M15 only for early warnings
+                if (fresh(ctx, "FLIP|$tf|${f.stage}|${f.dir}|${f.level.toLong()}", now)) {
+                    msgs.add(0, Structure.text(f, main, off))
+                    if (tf != "15m") p.edit().putLong("flip_at_${f.dir}", now).putString("flip_txt_${f.dir}", "${ZoneScan.tfName(tf)} ${f.stage}").apply()
+                }
+            }
             for (e in ZoneScan.events(cs, tf, touches = tf != "5m" && tf != "15m")) {
                 if (tf == "5m" && e.kind == "SWING") continue
                 if (!fresh(ctx, e.key, now)) continue
@@ -44,7 +51,7 @@ object ZoneWatch {
         val room = 10 - p.getInt("zone_n", 0); if (room <= 0) return
         val send = msgs.take(room)
         p.edit().putInt("zone_n", p.getInt("zone_n", 0) + send.size).apply()
-        TgBot.send(ctx, "🧱 ดีมาน/ซัพพลาย อัปเดต\n\n" + send.joinToString("\n") + "\n(แจ้งเตือนอัตโนมัติ ไม่ใช่คำสั่งเทรด — บอทเข้าไม้เองเฉพาะเมื่อผ่านเช็คลิสต์)")
+        TgBot.send(ctx, "🧱 โครงสร้าง/ดีมาน/ซัพพลาย อัปเดต\n\n" + send.joinToString("\n") + "\n(แจ้งเตือนอัตโนมัติ ไม่ใช่คำสั่งเทรด — บอทเข้าไม้เองเฉพาะเมื่อผ่านเช็คลิสต์)")
     }
 
     /** true the first time a key is seen (kept 3 days). */

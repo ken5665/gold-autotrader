@@ -1071,3 +1071,92 @@ object ZoneScan {
         return sb.toString()
     }
 }
+
+/** Market structure: swing highs/lows and the moment a trend flips (change of character → confirmation). */
+data class FlipEvent(val tf: String, val stage: String, val dir: Int, val level: Double, val price: Double, val invalid: Double)
+
+object Structure {
+    /** Confirmed swing points (k candles on each side): (index, isHigh). */
+    fun swings(cs: List<Candle>, k: Int = 3): List<Pair<Int, Boolean>> {
+        val out = ArrayList<Pair<Int, Boolean>>()
+        for (i in k until cs.size - k) {
+            val w = (i - k..i + k)
+            // strictly beyond the candles before, at least equal to those after (a top's high is often shared by the next candle)
+            if (w.all { it == i || (if (it < i) cs[it].h < cs[i].h else cs[it].h <= cs[i].h) }) out.add(i to true)
+            if (w.all { it == i || (if (it < i) cs[it].l > cs[i].l else cs[it].l >= cs[i].l) }) out.add(i to false)
+        }
+        return out
+    }
+
+    /** −1 lower highs + lower lows, +1 higher highs + higher lows, 0 mixed — using the swings before [end]. */
+    fun trend(cs: List<Candle>, sw: List<Pair<Int, Boolean>>): Int {
+        val hs = sw.filter { it.second }.takeLast(2).map { cs[it.first].h }; val ls = sw.filter { !it.second }.takeLast(2).map { cs[it.first].l }
+        if (hs.size < 2 || ls.size < 2) return 0
+        return when { hs[1] < hs[0] && ls[1] < ls[0] -> -1; hs[1] > hs[0] && ls[1] > ls[0] -> 1; else -> 0 }
+    }
+
+    /**
+     * On the last closed candle:
+     *  WARN     — in a down-structure the close breaks above the last lower high (change of character), or mirror;
+     *  CONFIRM  — after such a break, a higher low formed and the close now breaks the high made after the break;
+     *  MOMENTUM — a move of ≥ 4 ATR against the structure inside 8 candles (a spike like 3613 → 3685).
+     */
+    fun flip(cs: List<Candle>, tf: String): FlipEvent? {
+        if (cs.size < 60) return null
+        val hist = cs.dropLast(1); val b = cs.last(); val a = ZoneScan.atr(hist)
+        val sw = swings(hist).filter { it.first < hist.size - 3 }
+        // structure as it was ~30 candles ago, so a fresh flip is measured against the old trend
+        val old = sw.filter { it.first < hist.size - 30 }
+        val oldTr = trend(hist, old)
+        val tr = trend(hist, sw)
+        for (dir in listOf(1, -1)) {
+            val against = if (tr != 0) tr == -dir else oldTr == -dir
+            if (!against && oldTr != -dir) continue
+            // last swing in the old trend direction that price must break: last lower high (dir=+1) / higher low (dir=−1)
+            val key = sw.lastOrNull { it.second == (dir == 1) } ?: continue
+            val lvl = if (dir == 1) hist[key.first].h else hist[key.first].l
+            val crossed = if (dir == 1) b.c > lvl && hist.last().c <= lvl else b.c < lvl && hist.last().c >= lvl
+            val extreme = if (dir == 1) hist.subList(maxOf(0, key.first - 20), hist.size).minOf { it.l } else hist.subList(maxOf(0, key.first - 20), hist.size).maxOf { it.h }
+            if (crossed && tr == -dir) return FlipEvent(tf, "WARN", dir, lvl, b.c, extreme)
+            // confirmation: the old trend's last swing was broken, price pulled back (≥ 1 ATR, not to a new extreme)
+            // and now closes beyond the high/low made after the break — the first such close only
+            if (oldTr == -dir) {
+                val ko = old.lastOrNull { it.second == (dir == 1) } ?: continue
+                val lvlO = if (dir == 1) hist[ko.first].h else hist[ko.first].l
+                val n = cs.size
+                val c = (ko.first + 1 until n - 1).firstOrNull { if (dir == 1) cs[it].c > lvlO else cs[it].c < lvlO } ?: continue
+                val seg = (c until n - 1)
+                val hIdx = if (dir == 1) seg.maxByOrNull { cs[it].h }!! else seg.minByOrNull { cs[it].l }!!
+                val ext = if (dir == 1) cs[hIdx].h else cs[hIdx].l
+                if (hIdx >= n - 2) continue
+                val after = (hIdx + 1 until n - 1)
+                val pull = if (dir == 1) after.minOf { cs[it].l } else after.maxOf { cs[it].h }
+                val deep = if (dir == 1) ext - pull >= a && pull > extreme else pull - ext >= a && pull < extreme
+                val first = after.none { if (dir == 1) cs[it].c > ext else cs[it].c < ext }
+                if (deep && first && (if (dir == 1) b.c > ext else b.c < ext)) return FlipEvent(tf, "CONFIRM", dir, ext, b.c, pull)
+            }
+        }
+        val w = cs.takeLast(8)
+        if (tr != 0 || oldTr != 0) {
+            val st = if (tr != 0) tr else oldTr
+            val run = if (st == -1) b.c - w.minOf { it.l } else w.maxOf { it.h } - b.c
+            val prevRun = if (st == -1) hist.last().c - w.dropLast(1).minOf { it.l } else w.dropLast(1).maxOf { it.h } - hist.last().c
+            if (run >= 4 * a && prevRun < 4 * a) return FlipEvent(tf, "MOMENTUM", -st, if (st == -1) w.minOf { it.l } else w.maxOf { it.h }, b.c, if (st == -1) w.minOf { it.l } else w.maxOf { it.h })
+        }
+        return null
+    }
+
+    fun text(e: FlipEvent, main: MainTrend, off: Double): String {
+        fun px(v: Double) = "%.2f".format(v + off)
+        val nd = if (e.dir > 0) "BUY ⬆️" else "SELL ⬇️"; val od = if (e.dir > 0) "SELL" else "BUY"
+        val tf = ZoneScan.tfName(e.tf)
+        return when (e.stage) {
+            "WARN" -> "⚠️ [$tf] เทรนด์เดิมเริ่มเสีย (CHoCH): ราคาปิด ${px(e.price)} ทะลุ${if (e.dir > 0) " High ล่าสุดของขาลง" else " Low ล่าสุดของขาขึ้น"} ${px(e.level)}\n" +
+                "• หยุดเปิด $od ใหม่ก่อน · ไม้ $od ที่ถืออยู่: ขยับ SL ให้แคบ/พิจารณาปิด\n• ยังไม่ใช่สัญญาณ $nd — รอยืนยัน (ย่อแล้วไม่หลุด ${px(e.invalid)} และทำ${if (e.dir > 0) " High" else " Low"} ใหม่)\n• เทรนด์หลักของบอทตอนนี้: ${main.th}"
+            "CONFIRM" -> "🔄 [$tf] ยืนยันกลับหน้าเทรดเป็น $nd: โครงสร้างเปลี่ยนแล้ว + ปิดทะลุ ${px(e.level)}\n" +
+                "• แผน: รอย่อมาที่ดีมาน/ซัพพลายฝั่งใหม่ แล้วเข้า $nd · SL เลย ${px(e.invalid)} (จุดที่ถ้าหลุด = กลับหน้าผิด)\n• ไม้ $od ที่เหลือ: ควรปิด\n• เทรนด์หลักของบอทตอนนี้: ${main.th}${if (main.dir == -e.dir) " (ยังไม่เปลี่ยน — บอทจะส่งไม้ $nd ให้คุณตัดสินใจเองก่อน)" else ""}"
+            else -> "🚨 [$tf] แรงสวนเทรนด์รุนแรง: ราคาวิ่ง${if (e.dir > 0) "ขึ้น" else "ลง"}จาก ${px(e.level)} ถึง ${px(e.price)} ใน 8 แท่ง (≥ 4 ATR)\n" +
+                "• ไม้ $od: ขยับ SL/ลดขนาดทันที อย่าเปิด $od สวนแรงนี้\n• อย่าไล่ $nd ตอนพุ่ง — รอย่อ/โครงสร้างยืนยันก่อน"
+        }
+    }
+}
