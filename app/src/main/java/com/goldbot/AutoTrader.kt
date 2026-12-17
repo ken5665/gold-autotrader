@@ -199,7 +199,14 @@ object AutoTrader {
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
             lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side) || manualOpposite(ctx, r.side), gate(ctx),
-            dayPnl(ctx), st.targetUsd()) + flipCheck(ctx, r.side)
+            dayPnl(ctx), st.targetUsd()) + flipCheck(ctx, r.side) + tmCheck(ctx, r)
+    }
+
+    /** Soft check: 10,000 replays from gold's own recent bars must not lean toward the stop. */
+    private fun tmCheck(ctx: Context, r: TradeReq): List<Check> {
+        val res = try { TmCache.run(ctx, r.side, r.entry, r.sl, r.tp, broker = !r.paxgPrices) } catch (_: Exception) { null } ?: return emptyList()
+        val d = TimeMachine.lean(res) ?: return emptyList()
+        return listOf(Check("ไทม์แมชชีน", d > -0.05, false, "TP ก่อน %.0f%% / SL ก่อน %.0f%% (10,000 รอบ) — %s".format(100 * res.pTarget, 100 * res.pStop, TimeMachine.verdict(res).substringBefore(":"))))
     }
 
     /** Soft check: H1/H4 structure turned against this side in the last 12 h (sends the order to the user instead). */

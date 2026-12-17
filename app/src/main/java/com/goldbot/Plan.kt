@@ -1160,3 +1160,78 @@ object Structure {
         }
     }
 }
+
+/**
+ * Time Machine: before a trade, replay the rest of the move 10,000 times from gold's own recent 5-minute bars and count
+ * how often the target comes before the stop. Method adapted from Jake Schincariol's day-trader-skill (MIT):
+ * each replay steps bar by bar, drawing a past bar from the same time of day (±2 bars), scaled to the current price;
+ * stop is checked before target (a bar touching both counts as a loss). A simulation, not a prediction.
+ */
+object TimeMachine {
+    const val SLOTS = 288                       // 5-minute slots in a UTC day
+    data class Result(val replays: Int, val pTarget: Double, val pStop: Double, val pNeither: Double, val avgR: Double, val rTarget: Double,
+                      val p5: Double, val median: Double, val p95: Double, val bars: Int, val seed: Int)
+
+    /** pool[slot] = (o,h,l,c) / previous close for every past bar whose previous bar is exactly 5 minutes earlier. */
+    fun pool(cs: List<Candle>): Array<ArrayList<DoubleArray>> {
+        val pool = Array(SLOTS) { ArrayList<DoubleArray>() }
+        for (i in 1 until cs.size) {
+            val p = cs[i - 1]; val b = cs[i]
+            if (b.t - p.t != 300_000L || p.c <= 0) continue
+            pool[((b.t / 300_000L) % SLOTS).toInt()].add(doubleArrayOf(b.o / p.c, b.h / p.c, b.l / p.c, b.c / p.c))
+        }
+        return pool
+    }
+
+    fun simulate(pool: Array<ArrayList<DoubleArray>>, startT: Long, entry: Double, stop: Double, target: Double, side: Int,
+                 bars: Int = 72, replays: Int = 10_000, seed: Int = 19, window: Int = 2): Result? {
+        val risk = if (side > 0) entry - stop else stop - entry
+        val rew = if (side > 0) target - entry else entry - target
+        if (risk <= 0 || rew <= 0 || pool.count { it.size >= 10 } < SLOTS / 2) return null
+        val rT = rew / risk
+        val rng = java.util.Random(seed.toLong())
+        val s0 = ((startT / 300_000L) % SLOTS).toInt()
+        var nT = 0; var nS = 0; var sumR = 0.0
+        val closes = DoubleArray(replays)
+        for (n in 0 until replays) {
+            var p = entry; var out = 0
+            for (k in 1..bars) {
+                var slot = (s0 + k + (if (window == 0) 0 else rng.nextInt(2 * window + 1) - window)) % SLOTS
+                if (slot < 0) slot += SLOTS
+                var cell = pool[slot]; var tries = 0
+                while (cell.isEmpty() && tries < SLOTS) { slot = (slot + 1) % SLOTS; cell = pool[slot]; tries++ }
+                val r = cell[rng.nextInt(cell.size)]
+                val hi = p * r[1]; val lo = p * r[2]; val cl = p * r[3]
+                if (out == 0) {
+                    if (side > 0) { if (lo <= stop) out = -1 else if (hi >= target) out = 1 }
+                    else { if (hi >= stop) out = -1 else if (lo <= target) out = 1 }
+                }
+                p = cl
+            }
+            closes[n] = p
+            when (out) { 1 -> { nT++; sumR += rT }; -1 -> { nS++; sumR -= 1.0 }; else -> sumR += (if (side > 0) p - entry else entry - p) / risk }
+        }
+        closes.sort()
+        fun pc(q: Double) = closes[minOf(replays - 1, (q * replays).toInt())]
+        return Result(replays, nT.toDouble() / replays, nS.toDouble() / replays, (replays - nT - nS).toDouble() / replays, sumR / replays, rT,
+            pc(0.05), pc(0.5), pc(0.95), bars, seed)
+    }
+
+    /** Target's share of the replays that hit a side, minus the break-even share 1/(1+R). null when none hit a side. */
+    fun lean(r: Result): Double? { val hit = r.pTarget + r.pStop; return if (hit <= 0) null else r.pTarget / hit - 1.0 / (1.0 + r.rTarget) }
+
+    fun verdict(r: Result): String {
+        val d = lean(r) ?: return "ไม่มีรอบไหนชน TP หรือ SL ภายใน ${r.bars * 5 / 60} ชม. — ราคาปิดตอนนั้นเป็นตัวตัดสิน"
+        val be = 100.0 / (1 + r.rTarget); val share = 100 * r.pTarget / (r.pTarget + r.pStop)
+        val head = when { kotlin.math.abs(d) < 0.05 -> if (kotlin.math.abs(r.rTarget - 1) < 0.01) "พอ ๆ กับโยนเหรียญ" else "ใกล้จุดคุ้มทุน"
+            kotlin.math.abs(d) < 0.15 -> if (d > 0) "เอียงไปทาง TP" else "เอียงไปทาง SL"
+            else -> if (d > 0) "เอียงไปทาง TP ชัดเจน" else "เอียงไปทาง SL ชัดเจน" }
+        return "$head: RR 1:%.1f ต้องชน TP ก่อน ≥ %.0f%% ของรอบที่ชนด้านใดด้านหนึ่ง — ได้ %.0f%%".format(r.rTarget, be, share)
+    }
+
+    fun text(r: Result, off: Double): String =
+        "⏳ ไทม์แมชชีน (จำลอง %,d รอบจากแท่ง 5 นาทีย้อนหลังของทองเอง · %d ชม. ข้างหน้า · seed %d)\n".format(r.replays, r.bars * 5 / 60, r.seed) +
+        "• ชน TP ก่อน %.1f%% · ชน SL ก่อน %.1f%% · ไม่ชนทั้งคู่ %.1f%%\n".format(100 * r.pTarget, 100 * r.pStop, 100 * r.pNeither) +
+        "• ราคาปลายทาง: กลาง %.2f (5%%–95%%: %.2f–%.2f) · R เฉลี่ย %+.2f\n".format(r.median + off, r.p5 + off, r.p95 + off, r.avgR) +
+        "• " + verdict(r) + "\n(สร้างจากข้อมูลย้อนหลัง ไม่ใช่คำทำนาย)"
+}
