@@ -199,7 +199,14 @@ object AutoTrader {
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
             lotFor(ctx, slD, r.sizeMult).second, breaker(ctx, st.balance), tradesToday(ctx), recentOpposite(ctx, r.side) || manualOpposite(ctx, r.side), gate(ctx),
-            dayPnl(ctx), st.targetUsd()) + flipCheck(ctx, r.side) + tmCheck(ctx, r)
+            dayPnl(ctx), st.targetUsd()) + flipCheck(ctx, r.side) + tmCheck(ctx, r) + chaseCheck(r.side)
+    }
+
+    /** Soft check: buying right after a spike (RSI4 ≥ 90 on M5/M15) or selling right after a dump (≤ 10) is chasing. */
+    private fun chaseCheck(side: Int): List<Check> {
+        val hot = listOf("5m", "15m").mapNotNull { tf -> ZoneWatch.rsi4[tf]?.lastOrNull()?.let { tf to it } }
+            .firstOrNull { (_, v) -> if (side > 0) v >= 90 else v <= 10 } ?: return emptyList()
+        return listOf(Check("ไม่ไล่ราคา (RSI4)", false, false, "${ZoneScan.tfName(hot.first)} RSI4 %.0f — ตึงแล้ว รอย่อก่อน".format(hot.second)))
     }
 
     /** Soft check: 10,000 replays from gold's own recent bars must not lean toward the stop. */

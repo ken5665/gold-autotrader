@@ -823,6 +823,9 @@ object Lab {
 
     fun candidates(base: BrainCfg, extra: List<LabCand> = emptyList()): List<LabCand> = listOf(
         LabCand("ไม่เทรดสวนเทรนด์หลักเลย") { it.copy(allowCounter = false) },
+        LabCand("RSI4 รอย่อ/เด้งก่อนเข้า") { it.copy(rsi4Gate = true) },
+        LabCand("RSI4 ห้ามไล่ราคา (>90 / <10)") { it.copy(rsi4Chase = 90.0) },
+        LabCand("RSI4 ห้ามไล่ราคา (>80 / <20)") { it.copy(rsi4Chase = 80.0) },
         LabCand("สภาโหวต ≥3") { it.copy(councilMin = 3) }, LabCand("สภาโหวต ≥4") { it.copy(councilMin = 4) },
         LabCand("สภาโหวต ≥6") { it.copy(councilMin = 6) },
         LabCand("TP1 0.8R") { it.copy(tp1R = 0.8) }, LabCand("TP1 1.3R") { it.copy(tp1R = 1.3) },
@@ -1050,15 +1053,39 @@ object ZoneScan {
         return ev
     }
 
+    /** RSI(4) of the last [k] closed candles (newest last). */
+    fun rsi4(cs: List<Candle>, k: Int = 3): List<Double> = Ind.rsi(DoubleArray(cs.size) { cs[it].c }, 4).toList().takeLast(k).filter { !it.isNaN() }
+
+    fun rsi4Label(v: Double) = when { v >= 90 -> "พุ่งสุดตึง"; v >= 75 -> "ตึงบน"; v <= 10 -> "ดิ่งสุดตึง"; v <= 25 -> "ตึงล่าง"; else -> "กลาง" }
+
+    /**
+     * Quality 1–5 stars: fresh zone, with the main trend, RSI4 stretched the right way (a pullback into the zone, not a
+     * chase), higher timeframe, strong impulse. Breakouts get the RSI4 star when they are NOT already overstretched.
+     */
+    fun stars(e: ZoneEvent, main: MainTrend, r4: List<Double>): Int {
+        var s = 0
+        if (e.zone?.tests == 0) s++
+        if (main.dir == e.dir) s++
+        val pull = if (e.dir > 0) r4.any { it <= 25 } else r4.any { it >= 75 }
+        val chase = r4.lastOrNull()?.let { if (e.dir > 0) it >= 90 else it <= 10 } ?: false
+        if (if (e.kind == "REVERSAL" || e.kind == "TOUCH") pull else !chase) s++
+        if (e.tf == "1h" || e.tf == "4h" || e.tf == "1d") s++
+        if ((e.zone?.strength ?: 0.0) >= 3.0 || e.kind == "SWING" && e.tf != "5m") s++
+        return s.coerceIn(1, 5)
+    }
+
     fun tfName(tf: String) = mapOf("5m" to "M5", "15m" to "M15", "1h" to "H1", "4h" to "H4", "1d" to "D1")[tf] ?: tf
 
     /** Alert text with a plan sketch: stop beyond the zone, first target at the next opposite zone. */
-    fun alert(e: ZoneEvent, all: List<SDZone>, main: MainTrend, off: Double, atr: Double): String {
+    fun alert(e: ZoneEvent, all: List<SDZone>, main: MainTrend, off: Double, atr: Double, r4: List<Double> = emptyList()): String {
         fun px(v: Double) = "%.2f".format(v + off)
+        val st = stars(e, main, r4)
         val icon = when (e.kind) { "REVERSAL" -> if (e.dir > 0) "🟢" else "🔴"; "BREAK", "SWING" -> if (e.dir > 0) "🚀" else "📉"; else -> "📍" }
-        val sb = StringBuilder("$icon [${tfName(e.tf)}] ${e.text}\n")
+        val sb = StringBuilder("$icon [${tfName(e.tf)}] ${e.text} ${"★".repeat(st)}${"☆".repeat(5 - st)}\n")
         e.zone?.let { sb.append("โซน ${if (it.demand) "ดีมาน" else "ซัพพลาย"} ${px(it.lo)}–${px(it.hi)} · แรงส่ง %.1f ATR · ทดสอบแล้ว %d ครั้ง\n".format(it.strength, it.tests)) }
             ?: sb.append("แนว ${px(e.level)}\n")
+        r4.lastOrNull()?.let { v -> sb.append("RSI4 %.0f (%s)%s\n".format(v, rsi4Label(v),
+            if (e.dir > 0 && v >= 90 || e.dir < 0 && v <= 10) " ⚠️ ตึงแล้ว อย่าไล่ — รอย่อ" else if (e.dir > 0 && r4.any { it <= 25 } || e.dir < 0 && r4.any { it >= 75 }) " ✅ ย่อ/เด้งมาพอดี" else "")) }
         sb.append("ราคาปิด ${px(e.price)} · เทรนด์หลัก: ${main.th}${if (main.dir != 0 && main.dir != e.dir) " ⚠️ สวนเทรนด์" else if (main.dir == e.dir) " ✅ ตามเทรนด์" else ""}\n")
         if (e.kind != "TOUCH") {
             val sl = when { e.zone != null && e.kind == "REVERSAL" -> if (e.dir > 0) e.zone.lo - 0.2 * atr else e.zone.hi + 0.2 * atr

@@ -12,6 +12,8 @@ object ZoneWatch {
     private val nextAt = HashMap<String, Long>()
     @Volatile var latest: Map<String, List<SDZone>> = emptyMap()
     @Volatile var lastPrice = 0.0
+    /** latest RSI4 per timeframe (last 3 closed candles) */
+    @Volatile var rsi4: Map<String, List<Double>> = emptyMap()
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
     fun on(ctx: Context) = prefs(ctx).getBoolean("zones_on", true)
@@ -29,6 +31,7 @@ object ZoneWatch {
             if (cs.size < 40) { nextAt[tf] = now + 60_000L; continue }
             nextAt[tf] = cs.last().ct + TwelveParse.tfMs(tf) + 5_000L
             map[tf] = ZoneScan.zones(cs, tf); lastPrice = cs.last().c
+            val r4 = ZoneScan.rsi4(cs); rsi4 = HashMap(rsi4).apply { put(tf, r4) }
             if (!on(ctx) || !Session.open(now) || now - cs.last().ct > 10 * 60_000L) continue
             val atr = ZoneScan.atr(cs)
             if (tf == "15m" || tf == "1h" || tf == "4h") Structure.flip(cs, tf)?.let { f ->
@@ -40,8 +43,11 @@ object ZoneWatch {
             }
             for (e in ZoneScan.events(cs, tf, touches = tf != "5m" && tf != "15m")) {
                 if (tf == "5m" && e.kind == "SWING") continue
+                // fewer, better alerts on the small timeframes: M5 needs ★★★, M15 ★★
+                val st = ZoneScan.stars(e, main, r4)
+                if (tf == "5m" && st < 3 || tf == "15m" && st < 2) continue
                 if (!fresh(ctx, e.key, now)) continue
-                msgs.add(ZoneScan.alert(e, map[tf] ?: emptyList(), main, off, atr))
+                msgs.add(ZoneScan.alert(e, map[tf] ?: emptyList(), main, off, atr, r4))
             }
         }
         latest = map
@@ -73,7 +79,7 @@ object ZoneWatch {
         for (tf in TFS.reversed()) {
             val zs = latest[tf] ?: continue
             val (dem, sup) = ZoneScan.nearest(zs, px)
-            sb.append("\n[${ZoneScan.tfName(tf)}]\n")
+            sb.append("\n[${ZoneScan.tfName(tf)}]" + (rsi4[tf]?.lastOrNull()?.let { " RSI4 %.0f %s".format(it, ZoneScan.rsi4Label(it)) } ?: "") + "\n")
             sup.reversed().forEach { sb.append("  🔴 ซัพพลาย %.2f–%.2f%s\n".format(it.lo + off, it.hi + off, if (it.tests == 0) " · สด" else " · ทดสอบ ${it.tests}")) }
             if (sup.isEmpty()) sb.append("  🔴 ไม่มีซัพพลายเหนือราคา\n")
             dem.forEach { sb.append("  🟢 ดีมาน %.2f–%.2f%s\n".format(it.lo + off, it.hi + off, if (it.tests == 0) " · สด" else " · ทดสอบ ${it.tests}")) }

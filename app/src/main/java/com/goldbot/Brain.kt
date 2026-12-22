@@ -27,6 +27,8 @@ data class BrainCfg(
     val disabled: Set<String> = emptySet(),
     /** found by the weekend review: Bangkok hours with no new entries, and whether counter-trend trades are allowed */
     val blockHours: Set<Int> = emptySet(), val allowCounter: Boolean = true,
+    /** RSI(4): require a pullback (≤ 25 for buys / ≥ 75 for sells within 3 candles) and/or refuse chasing (0 = off, e.g. 90 → no buy above 90 / sell below 10) */
+    val rsi4Gate: Boolean = false, val rsi4Chase: Double = 0.0,
     val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
     val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
     val cost: Double = 0.3,
@@ -321,6 +323,7 @@ class Brain(private val c: BrainCfg) {
         val vol = DoubleArray(n) { cs[it].v }
         val atr = Ind.rma(Ind.tr(cs), c.atrLen)
         val rsi = Ind.rsi(cl, 14)
+        val rsi4 = Ind.rsi(cl, 4)
         val (diP, diM, adx) = Ind.dmi(cs, 14)
         val volMA = Ind.sma(vol, 20)
         val eF = Ind.ema(cl, c.enFast)
@@ -737,6 +740,16 @@ class Brain(private val c: BrainCfg) {
                     cTP1 = cl[i] + cDir * r0 * 1.0; cTP2 = cTP1
                 }
                 else if (mainNow.dir == 0) size = 0.75
+            }
+            // ---- RSI4: enter on the pullback, never chase the spike
+            if (cMod != -1 && (c.rsi4Gate || c.rsi4Chase > 0)) {
+                val r4 = rsi4[i]
+                val w = (maxOf(0, i - 2)..i).map { rsi4[it] }.filter { !it.isNaN() }
+                if (c.rsi4Chase > 0 && !r4.isNaN() && ((cDir == 1 && r4 > c.rsi4Chase) || (cDir == -1 && r4 < 100 - c.rsi4Chase))) {
+                    cMod = -1; skipWhy = "RSI4 %.0f — ไล่ราคา".format(r4)
+                } else if (c.rsi4Gate && w.isNotEmpty() && !((cDir == 1 && w.min() <= 25) || (cDir == -1 && w.max() >= 75))) {
+                    cMod = -1; skipWhy = "RSI4 ยังไม่ย่อ/เด้งพอ (%.0f)".format(r4)
+                }
             }
             // ---- สภาระดมสมอง: 8 independent experts vote; the entry needs c.councilMin of them
             var councilTxt = ""
