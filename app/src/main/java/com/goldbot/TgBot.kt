@@ -107,10 +107,12 @@ object TgBot {
             when (cmd) {
                 "/positions", "/pos" -> { AutoTrader.runExclusive { send(ctx, Manager.syncNow(ctx) + "\n" + Manager.status(ctx)) }; send(ctx, "🔄 กำลังเปิด MT5 อ่านไม้และยอดเงินจริง…"); continue }
                 "/closeall" -> { AutoTrader.runExclusive { send(ctx, Mt5.closeAll(ctx, setOf(1, -1), "สั่งปิดจาก Telegram")); Manager.syncNow(ctx) }; send(ctx, "🛑 กำลังปิดไม้ทองทั้งหมดใน MT5…"); continue }
-                "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") + "\n\n🧑‍🏫 " + Journal.coach(j)); continue }
+                "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") +
+                    (if (j.size >= 5) "\n\n📐 ตัวชี้วัดครบชุด (ทั้งหมด):\n" + Metrics.of(j.sortedBy { it.t1 }.map { it.r }).text() else "") + "\n\n🧑‍🏫 " + Journal.coach(j)); continue }
                 "/lab" -> { send(ctx, NightLab.lastReport(ctx).ifEmpty { "🌙 ห้องวิจัยกลางคืนยังไม่เคยรัน — จะเริ่มเองตี 1 ทุกคืน (พิมพ์ /lab_now เพื่อรันทันที ~5–30 นาที)" }); continue }
                 "/realdata" -> { send(ctx, RealGold.status(ctx) + "\n(ใส่/ทดสอบ key ได้ในแอพเท่านั้น — ห้ามส่ง key ในกลุ่ม)"); continue }
                 "/odds", "/tm" -> { val a = text.trim().split(Regex("\\s+")).drop(1); heavy(ctx) { send(ctx, TmCache.command(ctx, a)) }; continue }
+                "/labhistory", "/lab_history" -> { send(ctx, NightLab.history(ctx)); continue }
                 "/zones", "/zone" -> { send(ctx, ZoneWatch.text(ctx)); continue }
                 "/zones_on" -> { ZoneWatch.setOn(ctx, true); send(ctx, "🧱 เปิดแจ้งเตือนดีมาน/ซัพพลาย กลับตัว และเบรกเอาท์ (M5–D1) แล้ว"); continue }
                 "/zones_off" -> { ZoneWatch.setOn(ctx, false); send(ctx, "🧱 ปิดแจ้งเตือนโซนแล้ว (/zones ยังดูโซนได้)"); continue }
@@ -160,7 +162,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

@@ -15,6 +15,36 @@ object NightLab {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
     fun lastReport(ctx: Context) = prefs(ctx).getString("lab_report", "") ?: ""
 
+    /** Every lab run, kept (last 60), including the ones that changed nothing — so failures are remembered too. */
+    private fun logRun(ctx: Context, kind: String, source: String, cs: List<Candle>, v: Lab.Verdict) {
+        val p = prefs(ctx)
+        val a = try { org.json.JSONArray(p.getString("lab_hist", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+        val top = v.tested.sortedByDescending { it.stat.r }.take(3).joinToString(" | ") { "%s %+.2fR".format(it.name, it.stat.exp) }
+        a.put(org.json.JSONObject().put("t", System.currentTimeMillis()).put("k", kind).put("src", source)
+            .put("days", if (cs.size > 1) (cs.last().t - cs.first().t) / 86_400_000L else 0).put("n", v.tested.size)
+            .put("base", "%d ไม้ %+.2fR".format(v.base.trades, v.base.exp)).put("top", top)
+            .put("pick", v.pick?.name ?: "").put("why", v.why))
+        val keep = org.json.JSONArray(); for (i in maxOf(0, a.length() - 60) until a.length()) keep.put(a.get(i))
+        p.edit().putString("lab_hist", keep.toString()).apply()
+    }
+
+    /** /labhistory */
+    fun history(ctx: Context, last: Int = 10): String {
+        val a = try { org.json.JSONArray(prefs(ctx).getString("lab_hist", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+        if (a.length() == 0) return "🗂️ ยังไม่มีประวัติการทดลอง — ห้องวิจัยรันคืนนี้ 01:00 หรือพิมพ์ /lab_now"
+        val f = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale("th", "TH"))
+        val sb = StringBuilder("🗂️ ประวัติการทดลอง ${minOf(last, a.length())}/${a.length()} ครั้งล่าสุด\n")
+        val changed = (0 until a.length()).count { a.getJSONObject(it).optString("pick").isNotEmpty() }
+        sb.append("ปรับค่าไปแล้ว $changed จาก ${a.length()} ครั้ง (ที่เหลือ = ไม่มีอะไรชนะค่าเดิมจริง ซึ่งเป็นเรื่องปกติ)\n")
+        for (i in a.length() - 1 downTo maxOf(0, a.length() - last)) {
+            val o = a.getJSONObject(i)
+            sb.append("\n${f.format(java.util.Date(o.getLong("t")))} · ${o.getString("k")} · ${o.optLong("days")} วัน · ${o.optString("src")}\n")
+            sb.append("  ค่าเดิม ${o.optString("base")} · ทดสอบ ${o.optInt("n")} แบบ\n  ดีสุด: ${o.optString("top")}\n")
+            sb.append(if (o.optString("pick").isNotEmpty()) "  ✅ ปรับใช้: ${o.optString("pick")}\n" else "  ➖ ${o.optString("why").take(90)}\n")
+        }
+        return sb.toString()
+    }
+
     private fun battery(ctx: Context): Pair<Int, Boolean> {
         val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return 100 to true
         val pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 100) * 100 / maxOf(1, i.getIntExtra(BatteryManager.EXTRA_SCALE, 100))
@@ -81,6 +111,7 @@ object NightLab {
             p.edit().putString("tune_prev", st.tunedJson()).putLong("tune_at", System.currentTimeMillis()).putString("tune_name", pick.name).apply()
             st.applyTuned(cand)
         }
+        logRun(ctx, "กลางคืน", d.source, cs, v)
         if (System.currentTimeMillis() < deadline - 20 * 60_000L && System.currentTimeMillis() - p.getLong("nb_lab_at", 0) > 3 * 86_400_000L) {
             try { rep += "\n\n" + NewsBot.backtest(ctx); p.edit().putLong("nb_lab_at", System.currentTimeMillis()).apply() } catch (_: Exception) {}
         }
@@ -117,6 +148,7 @@ object NightLab {
                 .putString("wk_log_$wk", (p.getString("wk_log_$wk", "") ?: "") + "• ${pick.name} (%+.2fR/ไม้ นอกตัวอย่าง)\n".format(pick.stat.exp)).apply()
             st.applyTuned(cand)
         }
+        logRun(ctx, "สุดสัปดาห์ #${k + 1}", d.source, cs, v)
         if (k == 0) try { rep += "\n\n" + NewsBot.backtest(ctx) } catch (_: Exception) {}
         p.edit().putString("lab_report", rep).apply()
         TgBot.sendOk(ctx, rep)

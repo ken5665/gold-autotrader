@@ -393,6 +393,21 @@ fun main() {
         val h = Lab.holdout(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, BrainCfg(mode = "ALL", useSess = false, balance = 1000.0, newsMode = "OFF"))
         check("lab: holdout stats are a part of the full run", h.trades >= 0)
     }
+    // 29) full metrics + FVG filter
+    run {
+        val m = Metrics.of(listOf(2.0, -1.0, -1.0, -1.0, 2.0, 2.0))
+        check("metrics: PF, streak, DD", kotlin.math.abs(m.pf - 2.0) < 1e-9 && m.maxLossStreak == 3 && kotlin.math.abs(m.maxDdR - 3.0) < 1e-9 && m.n == 6, m.text())
+        check("metrics: empty is safe", Metrics.of(emptyList()).n == 0)
+        val h = doubleArrayOf(10.0, 11.0, 14.0, 15.0, 15.5); val l = doubleArrayOf(9.0, 10.0, 12.0, 13.0, 13.5)
+        check("fvg: bullish gap (low 12 > high 10 two bars back) unfilled", Fvg.recent(h, l, 4, 1))
+        val l2 = doubleArrayOf(9.0, 10.0, 12.0, 13.0, 9.5)
+        check("fvg: filled gap does not count", !Fvg.recent(h, l2, 4, 1))
+        val base = BrainCfg(mode = "ALL", useSess = false, balance = 1000.0, newsMode = "OFF")
+        val n0 = Brain(base).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
+        val nf = Brain(base.copy(fvgConfirm = true)).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
+        check("fvg filter: never more entries", nf <= n0, "$n0 → $nf")
+        println(m.text())
+    }
     check("news today: lists avoid window", NewsBrain.today(listOf(nfp), t10).contains("งดเทรด"))
     println(pre); println(post)
     check("pre-trade: breaker is a hard stop", PreTrade.verdict(ev(t10, -1, br = "stop")).startsWith("❌"))

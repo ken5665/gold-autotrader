@@ -37,6 +37,7 @@ object Backtest {
         sb.append(block("Stress (ค่าใช้จ่าย ×2):", r2)).append("\n\nแยกท่า:")
         for (m in r.mods) if (m.n > 0)
             sb.append("\n%-9s %3d ไม้ · Win %.0f%% · %+.1fR".format(m.name, m.n, m.win * 100.0 / m.n, m.r))
+        sb.append("\n\n📐 ตัวชี้วัดครบชุด (ปกติ):\n").append(Metrics.of(Lab.trades(r).map { it.r }).text())
         sb.append("\n\nQuant/ML: ความแม่นยำนอกตัวอย่าง %.0f%% จาก %d ครั้ง".format(r.quant?.mlAccuracy?.times(100) ?: 0.0, r.quant?.mlTested ?: 0))
 
         val exp2 = if (r2.trades > 0) r2.totalR / r2.trades else 0.0

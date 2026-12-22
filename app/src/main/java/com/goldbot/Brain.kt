@@ -29,6 +29,8 @@ data class BrainCfg(
     val blockHours: Set<Int> = emptySet(), val allowCounter: Boolean = true,
     /** RSI(4): require a pullback (≤ 25 for buys / ≥ 75 for sells within 3 candles) and/or refuse chasing (0 = off, e.g. 90 → no buy above 90 / sell below 10) */
     val rsi4Gate: Boolean = false, val rsi4Chase: Double = 0.0,
+    /** require an unfilled fair value gap in the trade's direction within the last 12 candles (displacement proof) */
+    val fvgConfirm: Boolean = false,
     val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
     val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
     val cost: Double = 0.3,
@@ -751,6 +753,7 @@ class Brain(private val c: BrainCfg) {
                     cMod = -1; skipWhy = "RSI4 ยังไม่ย่อ/เด้งพอ (%.0f)".format(r4)
                 }
             }
+            if (cMod != -1 && c.fvgConfirm && !Fvg.recent(h, l, i, cDir)) { cMod = -1; skipWhy = "ไม่มี FVG ยืนยันแรงฝั่งนี้" }
             // ---- สภาระดมสมอง: 8 independent experts vote; the entry needs c.councilMin of them
             var councilTxt = ""
             if (cMod != -1 && c.councilMin > 0) {

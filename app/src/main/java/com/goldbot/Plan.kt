@@ -824,6 +824,8 @@ object Lab {
     fun candidates(base: BrainCfg, extra: List<LabCand> = emptyList()): List<LabCand> = listOf(
         LabCand("ไม่เทรดสวนเทรนด์หลักเลย") { it.copy(allowCounter = false) },
         LabCand("RSI4 รอย่อ/เด้งก่อนเข้า") { it.copy(rsi4Gate = true) },
+        LabCand("ต้องมี FVG ยืนยันแรงก่อนเข้า") { it.copy(fvgConfirm = true) },
+        LabCand("ปิดท่าโซน/Order Block (ZONE)") { it.copy(disabled = it.disabled + "ZONE") },
         LabCand("RSI4 ห้ามไล่ราคา (>90 / <10)") { it.copy(rsi4Chase = 90.0) },
         LabCand("RSI4 ห้ามไล่ราคา (>80 / <20)") { it.copy(rsi4Chase = 80.0) },
         LabCand("สภาโหวต ≥3") { it.copy(councilMin = 3) }, LabCand("สภาโหวต ≥4") { it.copy(councilMin = 4) },
@@ -1303,5 +1305,43 @@ object PosMatch {
         val out = HashMap<Int, Int>(); val used = HashSet<Int>()
         for ((i, j, _) in pairs.sortedBy { it.third }) if (i !in out && j !in used) { out[i] = j; used.add(j) }
         return out
+    }
+}
+
+/** Full trade statistics from a list of R results (oldest first). */
+data class Metrics(val n: Int, val winRate: Double, val pf: Double, val exp: Double, val avgWin: Double, val avgLoss: Double,
+                   val maxDdR: Double, val recovery: Double, val maxLossStreak: Int, val sharpe: Double, val sortino: Double, val totalR: Double) {
+    fun text(): String = if (n == 0) "ยังไม่มีไม้" else
+        ("%d ไม้ · ชนะ %.0f%% · PF %.2f · เฉลี่ย %+.2fR\n" +
+         "ชนะเฉลี่ย %+.2fR · แพ้เฉลี่ย %.2fR · รวม %+.1fR\n" +
+         "DD สูงสุด %.1fR · Recovery %.1f · แพ้ติดกันสูงสุด %d ไม้\n" +
+         "Sharpe %.2f · Sortino %.2f (ต่อไม้)").format(n, winRate * 100, pf, exp, avgWin, avgLoss, totalR, maxDdR, recovery, maxLossStreak, sharpe, sortino)
+
+    companion object {
+        fun of(rs: List<Double>): Metrics {
+            if (rs.isEmpty()) return Metrics(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0.0, 0.0)
+            val w = rs.filter { it > 0 }; val l = rs.filter { it <= 0 }
+            val gw = w.sum(); val gl = -l.sum()
+            var cum = 0.0; var pk = 0.0; var dd = 0.0; var streak = 0; var worst = 0
+            for (r in rs) { cum += r; pk = maxOf(pk, cum); dd = maxOf(dd, pk - cum); if (r <= 0) { streak++; worst = maxOf(worst, streak) } else streak = 0 }
+            val mean = rs.average()
+            val sd = kotlin.math.sqrt(rs.sumOf { (it - mean) * (it - mean) } / maxOf(1, rs.size - 1))
+            val down = kotlin.math.sqrt(rs.sumOf { if (it < 0) it * it else 0.0 } / rs.size)
+            return Metrics(rs.size, w.size.toDouble() / rs.size, if (gl > 0) gw / gl else if (gw > 0) 99.0 else 0.0, mean,
+                if (w.isEmpty()) 0.0 else w.average(), if (l.isEmpty()) 0.0 else l.average(), dd, if (dd > 0) cum / dd else 0.0, worst,
+                if (sd > 0) mean / sd else 0.0, if (down > 0) mean / down else 0.0, cum)
+        }
+    }
+}
+
+/** Fair value gap: a 3-candle gap left by a fast move (candle k's low above candle k−2's high for a bullish gap). */
+object Fvg {
+    /** Is there an unfilled gap in direction [dir] formed within the last [look] candles before index [i]? */
+    fun recent(h: DoubleArray, l: DoubleArray, i: Int, dir: Int, look: Int = 12): Boolean {
+        for (k in maxOf(2, i - look)..i) {
+            if (dir == 1 && l[k] > h[k - 2]) { val top = h[k - 2]; if ((k + 1..i).all { l[it] > top }) return true }
+            if (dir == -1 && h[k] < l[k - 2]) { val bot = l[k - 2]; if ((k + 1..i).all { h[it] < bot }) return true }
+        }
+        return false
     }
 }
