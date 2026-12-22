@@ -34,7 +34,7 @@ Releases → latest → GoldAutoTrader.apk (GitHub Actions สร้างให
 - ยังไม่มีผลเทรดจริงที่พิสูจน์ว่ากลยุทธ์ทำกำไรได้
 
 ## ทดสอบ
-ตรรกะล้วนมีชุดทดสอบ JVM 116 ข้อใน `tests/`:
+ตรรกะล้วนมีชุดทดสอบ JVM 121 ข้อใน `tests/`:
 ```
 kotlinc tests/TestCandle.kt tests/QuantTest.kt app/src/main/java/com/goldbot/{Quant,Brain,Plan}.kt -include-runtime -d qt.jar && java -cp qt.jar com.goldbot.QuantTestKt
 ```

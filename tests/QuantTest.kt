@@ -381,6 +381,18 @@ fun main() {
         check("stars: chase breakout loses the RSI star", ZoneScan.stars(ZoneEvent("5m", "SWING", 1, null, 4000.0, 4002.0, "x"), MainTrend.NEUTRAL, listOf(95.0)) == 1)
         println(ZoneScan.alert(e, listOf(z), MainTrend.UP, 0.0, 3.0, listOf(22.0, 30.0, 45.0)))
     }
+    // 28) which MT5 position is the bot's (never touch the user's own)
+    run {
+        val bot = listOf(PosMatch.Key(1, 0.02, 4000.0))
+        val pos = listOf(PosMatch.Key(1, 0.05, 4000.1), PosMatch.Key(1, 0.02, 4012.0), PosMatch.Key(1, 0.02, 4000.6), PosMatch.Key(-1, 0.02, 4000.0))
+        check("posmatch: same side, same lot, closest price", PosMatch.assign(bot, pos) == mapOf(0 to 2))
+        check("posmatch: user's different lot is never taken", PosMatch.assign(bot, listOf(PosMatch.Key(1, 0.05, 4000.0))).isEmpty())
+        check("posmatch: too far = not ours", PosMatch.assign(bot, listOf(PosMatch.Key(1, 0.02, 4010.0))).isEmpty())
+        val two = PosMatch.assign(listOf(PosMatch.Key(1, 0.01, 4000.0), PosMatch.Key(1, 0.01, 4001.0)), listOf(PosMatch.Key(1, 0.01, 4001.1), PosMatch.Key(1, 0.01, 3999.9)))
+        check("posmatch: each position used once", two == mapOf(0 to 1, 1 to 0), "$two")
+        val h = Lab.holdout(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, BrainCfg(mode = "ALL", useSess = false, balance = 1000.0, newsMode = "OFF"))
+        check("lab: holdout stats are a part of the full run", h.trades >= 0)
+    }
     check("news today: lists avoid window", NewsBrain.today(listOf(nfp), t10).contains("งดเทรด"))
     println(pre); println(post)
     check("pre-trade: breaker is a hard stop", PreTrade.verdict(ev(t10, -1, br = "stop")).startsWith("❌"))

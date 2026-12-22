@@ -9,7 +9,9 @@ class AutoStart : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED && intent.action != Intent.ACTION_BOOT_COMPLETED) return
         if (!Store(ctx).running) return
-        try { SignalService.start(ctx.applicationContext) } catch (_: Exception) {}
-        TgBot.send(ctx, if (intent.action == Intent.ACTION_BOOT_COMPLETED) "🔄 มือถือเพิ่งเปิดเครื่องใหม่ — บอทกลับมาเฝ้าตลาดแล้ว" else "🔄 อัปเดตแอปเสร็จ — บอทกลับมาเฝ้าตลาดแล้ว")
+        val err = try { SignalService.start(ctx.applicationContext); null } catch (e: Exception) { e.javaClass.simpleName }
+        val what = if (intent.action == Intent.ACTION_BOOT_COMPLETED) "มือถือเพิ่งเปิดเครื่องใหม่" else "อัปเดตแอปเสร็จ"
+        // only claim it is back when the service actually started; the heartbeat watchdog reports if it dies later
+        TgBot.send(ctx, if (err == null) "🔄 $what — บอทกลับมาเฝ้าตลาดแล้ว" else "⚠️ $what แต่เริ่มบอทเองไม่ได้ ($err) — เปิดแอป Gold AutoTrader หนึ่งครั้งเพื่อเริ่มใหม่")
     }
 }

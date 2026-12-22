@@ -8,6 +8,13 @@ import java.net.URLEncoder
 
 /** Posts trade reports to the user's own Telegram group through a bot the user created with @BotFather. */
 object TgBot {
+    /** Slow jobs from chat (AI questions, simulations, backtests): one at a time, at most 3 waiting — no thread pile-up. */
+    private val heavy = java.util.concurrent.ThreadPoolExecutor(1, 1, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(3))
+    private fun heavy(ctx: Context, job: () -> Unit) {
+        try { heavy.execute { try { job() } catch (_: Exception) {} } }
+        catch (_: java.util.concurrent.RejectedExecutionException) { send(ctx, "⏳ บอทกำลังทำงานหนักอยู่หลายคำสั่ง — ลองใหม่อีกสักครู่") }
+    }
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE)
 
     fun token(ctx: Context) = prefs(ctx).getString("bot_token", "")!!.trim()
@@ -90,11 +97,11 @@ object TgBot {
             if (cmd == "/ask" || cmd == "/ai" || (replyToBot && !text.startsWith("/")) || text.startsWith("บอท")) {
                 val q = if (cmd == "/ask" || cmd == "/ai") text.substringAfter(' ', "") else text.removePrefix("บอท").trim()
                 val quoted = if (replyToBot) msg.optJSONObject("reply_to_message")?.optString("text")?.take(1500) ?: "" else ""
-                Thread {
+                heavy(ctx) {
                     try { call(token(ctx), "sendChatAction", "chat_id=" + enc(chatId(ctx)) + "&action=typing") } catch (_: Exception) {}
                     val full = if (quoted.isNotEmpty()) "$q\n\n(ผู้ใช้ตอบกลับข้อความนี้ของบอท: \"$quoted\")" else q
                     sendOk(ctx, AiBrain.ask(ctx, full))
-                }.start()
+                }
                 continue
             }
             when (cmd) {
@@ -103,12 +110,12 @@ object TgBot {
                 "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") + "\n\n🧑‍🏫 " + Journal.coach(j)); continue }
                 "/lab" -> { send(ctx, NightLab.lastReport(ctx).ifEmpty { "🌙 ห้องวิจัยกลางคืนยังไม่เคยรัน — จะเริ่มเองตี 1 ทุกคืน (พิมพ์ /lab_now เพื่อรันทันที ~5–30 นาที)" }); continue }
                 "/realdata" -> { send(ctx, RealGold.status(ctx) + "\n(ใส่/ทดสอบ key ได้ในแอพเท่านั้น — ห้ามส่ง key ในกลุ่ม)"); continue }
-                "/odds", "/tm" -> { val a = text.trim().split(Regex("\\s+")).drop(1); Thread { send(ctx, TmCache.command(ctx, a)) }.start(); continue }
+                "/odds", "/tm" -> { val a = text.trim().split(Regex("\\s+")).drop(1); heavy(ctx) { send(ctx, TmCache.command(ctx, a)) }; continue }
                 "/zones", "/zone" -> { send(ctx, ZoneWatch.text(ctx)); continue }
                 "/zones_on" -> { ZoneWatch.setOn(ctx, true); send(ctx, "🧱 เปิดแจ้งเตือนดีมาน/ซัพพลาย กลับตัว และเบรกเอาท์ (M5–D1) แล้ว"); continue }
                 "/zones_off" -> { ZoneWatch.setOn(ctx, false); send(ctx, "🧱 ปิดแจ้งเตือนโซนแล้ว (/zones ยังดูโซนได้)"); continue }
                 "/lab_now" -> { if (NightLab.running) send(ctx, "🌙 ห้องวิจัยกำลังรันอยู่แล้ว") else { NightLab.start(ctx, 3600_000L); send(ctx, "🌙 เริ่มห้องวิจัยแล้ว (สูงสุด 1 ชม.) ผลจะส่งมาที่นี่") }; continue }
-                "/newsbt" -> { Thread { sendOk(ctx, try { NewsBot.backtest(ctx) } catch (e: Exception) { "📰 Backtest เทรดข่าวไม่สำเร็จ: ${e.javaClass.simpleName}" }) }.start(); send(ctx, "📰 กำลังโหลดราคาทองย้อนหลัง ~8 เดือน แล้วทดสอบท่าเทรดข่าว (1–3 นาที)…"); continue }
+                "/newsbt" -> { heavy(ctx) { sendOk(ctx, try { NewsBot.backtest(ctx) } catch (e: Exception) { "📰 Backtest เทรดข่าวไม่สำเร็จ: ${e.javaClass.simpleName}" }) }; send(ctx, "📰 กำลังโหลดราคาทองย้อนหลัง ~8 เดือน แล้วทดสอบท่าเทรดข่าว (1–3 นาที)…"); continue }
                 "/newsbot" -> { send(ctx, "📰🤖 บอทเทรดข่าว: " + (if (NewsBot.on(ctx)) "เปิด" else "ปิด") + " · ท่าที่ผ่านเกณฑ์: " + NewsBot.passed(ctx).ifEmpty { setOf("ยังไม่มี") }.joinToString() + "\n\n" + NewsBot.lastReport(ctx) + "\n\nสั่ง /newsbt = ทดสอบใหม่ · /newsbot_off · /newsbot_on"); continue }
                 "/newsbot_off" -> { NewsBot.setOn(ctx, false); send(ctx, "📰 ปิดบอทเทรดข่าวแล้ว"); continue }
                 "/newsbot_on" -> { NewsBot.setOn(ctx, true); send(ctx, "📰 เปิดบอทเทรดข่าวแล้ว (เทรดเฉพาะท่าที่ผ่าน Backtest)"); continue }

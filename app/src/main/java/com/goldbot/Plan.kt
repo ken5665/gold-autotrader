@@ -890,27 +890,48 @@ object Lab {
 
     data class Verdict(val base: LabStat, val tested: List<LabResult>, val pick: LabResult?, val why: String)
 
-    /** Tests candidates until [deadline]; returns the best one that passes every gate, or none. */
+    /** The last 15% of the history is never used to choose — only to confirm the choice afterwards. */
+    const val HOLDOUT = 0.85
+
+    /** Stats of [cfg] on the final holdout only (run to the end − run to the holdout start; the brain is causal). */
+    fun holdout(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, cfg: BrainCfg): LabStat {
+        val a = (cs.size * HOLDOUT).toInt()
+        val seen = stat(Brain(cfg).run(cs.subList(0, a), c1, c2, eur)); val all = stat(Brain(cfg).run(cs, c1, c2, eur))
+        return LabStat(all.trades - seen.trades, all.wins - seen.wins, all.r - seen.r)
+    }
+
+    /**
+     * Tests candidates until [deadline]. Selection uses walk-forward folds inside the first 85% only; the winner must
+     * then (1) not do worse than the current setting on the untouched last 15% and (2) stay profitable with costs ×2.
+     * This guards against picking the luckiest of many candidates (selection bias).
+     */
     fun search(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, base: BrainCfg,
                deadline: Long = Long.MAX_VALUE, minTrades: Int = 20, extra: List<LabCand> = emptyList(), progress: (String) -> Unit = {}): Verdict {
-        val b = walkForward(cs, c1, c2, eur, base)
+        val sel = cs.subList(0, (cs.size * HOLDOUT).toInt())
+        val b = walkForward(sel, c1, c2, eur, base)
         val tested = ArrayList<LabResult>()
         for (c in candidates(base, extra)) {
             if (System.currentTimeMillis() > deadline) break
             progress(c.name)
-            tested.add(LabResult(c.name, walkForward(cs, c1, c2, eur, c.apply(base))))
+            tested.add(LabResult(c.name, walkForward(sel, c1, c2, eur, c.apply(base))))
         }
         val ok = tested.filter { it.stat.trades >= minTrades && it.stat.exp > b.exp + 0.05 && it.stat.r > b.r }.sortedByDescending { it.stat.r }
-        for (best in ok) {
+        if (ok.isEmpty()) return Verdict(b, tested, null, "ไม่มีค่าไหนชนะค่าปัจจุบันบนข้อมูลที่ไม่เคยเห็นอย่างมีนัย — คงค่าเดิม")
+        val baseHold = holdout(cs, c1, c2, eur, base)
+        var reason = ""
+        for (best in ok.take(3)) {
             val cand = candidates(base, extra).first { it.name == best.name }.apply(base)
+            val h = holdout(cs, c1, c2, eur, cand)
+            if (h.r < baseHold.r || (h.trades >= 5 && h.r <= 0)) { reason = "ผ่านรอบคัดเลือก แต่แย่ลงบนข้อมูลสำรองช่วงท้ายที่ไม่ได้ใช้คัด (%+.1fR เทียบค่าเดิม %+.1fR) — คงค่าเดิม".format(h.r, baseHold.r); continue }
             val stress = Brain(cand.copy(cost = cand.cost * 2)).run(cs, c1, c2, eur)
-            if (stress.totalR > 0) return Verdict(b, tested, best, "ชนะค่าเดิมบนข้อมูลที่ไม่เคยเห็น และยังกำไรเมื่อคิดค่าใช้จ่าย ×2")
+            if (stress.totalR > 0) return Verdict(b, tested, best, "ชนะค่าเดิมบนข้อมูลที่ไม่เคยเห็น ยืนยันซ้ำบนข้อมูลสำรองช่วงท้าย (%+.1fR) และยังกำไรเมื่อคิดค่าใช้จ่าย ×2".format(h.r))
+            reason = "ค่าที่ดีกว่าขาดทุนเมื่อคิดค่าใช้จ่าย ×2 — คงค่าเดิม"
         }
-        return Verdict(b, tested, null, if (ok.isEmpty()) "ไม่มีค่าไหนชนะค่าปัจจุบันบนข้อมูลที่ไม่เคยเห็นอย่างมีนัย — คงค่าเดิม" else "ค่าที่ดีกว่าขาดทุนเมื่อคิดค่าใช้จ่าย ×2 — คงค่าเดิม")
+        return Verdict(b, tested, null, reason)
     }
 
     fun report(v: Verdict, minutes: Long): String {
-        val sb = StringBuilder("🌙 ห้องวิจัยกลางคืน (ใช้เวลา $minutes นาที, ทดสอบ ${v.tested.size} แบบ แบบ walk-forward 3 รอบ)\n")
+        val sb = StringBuilder("🌙 ห้องวิจัย (ใช้เวลา $minutes นาที, ทดสอบ ${v.tested.size} แบบ: walk-forward 3 รอบ + ยืนยันบนข้อมูลสำรอง 15% ช่วงท้าย)\n")
         sb.append("ค่าปัจจุบัน: %d ไม้ · ชนะ %.0f%% · เฉลี่ย %+.2fR (ข้อมูลที่บอทไม่เคยเห็น)\n".format(v.base.trades, if (v.base.trades > 0) v.base.wins * 100.0 / v.base.trades else 0.0, v.base.exp))
         v.tested.sortedByDescending { it.stat.r }.take(5).forEach { sb.append("• %s: %d ไม้ %+.2fR/ไม้\n".format(it.name, it.stat.trades, it.stat.exp)) }
         sb.append(if (v.pick != null) "✅ ปรับใช้: ${v.pick.name} — ${v.why}\n(จะย้อนกลับเองถ้าผลจริง 2 สัปดาห์แย่ลง)" else "➖ ${v.why}")
@@ -1261,4 +1282,26 @@ object TimeMachine {
         "• ชน TP ก่อน %.1f%% · ชน SL ก่อน %.1f%% · ไม่ชนทั้งคู่ %.1f%%\n".format(100 * r.pTarget, 100 * r.pStop, 100 * r.pNeither) +
         "• ราคาปลายทาง: กลาง %.2f (5%%–95%%: %.2f–%.2f) · R เฉลี่ย %+.2f\n".format(r.median + off, r.p5 + off, r.p95 + off, r.avgR) +
         "• " + verdict(r) + "\n(สร้างจากข้อมูลย้อนหลัง ไม่ใช่คำทำนาย)"
+}
+
+/**
+ * Which MT5 position belongs to which bot trade. MT5 mobile shows no ticket number in the list, so a position is the
+ * bot's only if side and lot match exactly and the open price is within [tol] of the bot's entry (slippage); each
+ * position is used once, closest first. Everything left over is the user's own.
+ */
+object PosMatch {
+    data class Key(val side: Int, val lot: Double, val open: Double)
+
+    /** tracked index → position index */
+    fun assign(tracked: List<Key>, pos: List<Key>, tol: Double = 3.0): Map<Int, Int> {
+        val pairs = ArrayList<Triple<Int, Int, Double>>()
+        for ((i, t) in tracked.withIndex()) for ((j, p) in pos.withIndex()) {
+            if (p.side != t.side || kotlin.math.abs(p.lot - t.lot) > 1e-6) continue
+            val d = if (p.open > 0) kotlin.math.abs(p.open - t.open) else tol   // open price unreadable: weakest match
+            if (d <= tol) pairs.add(Triple(i, j, d))
+        }
+        val out = HashMap<Int, Int>(); val used = HashSet<Int>()
+        for ((i, j, _) in pairs.sortedBy { it.third }) if (i !in out && j !in used) { out[i] = j; used.add(j) }
+        return out
+    }
 }

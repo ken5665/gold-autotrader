@@ -79,13 +79,15 @@ object Manager {
         val gone = acts.any { it.second.kind == "gone" }
         when {
             close != null -> run(ctx) {
-                val res = Mt5.closeAll(ctx, list.map { it.side }.toSet(), close.second.why)
+                // close only positions that match the bot's own trades (side + lot + open price), never the user's
+                val keys = list.map { PosMatch.Key(it.side, it.lot, it.entry) }
+                val res = Mt5.closeWhere(ctx, close.second.why) { p -> PosMatch.assign(keys, listOf(PosMatch.Key(p.side, p.lot, p.open))).isNotEmpty() }
                 TgBot.send(ctx, "🛡️ ${close.second.why}\n$res"); syncNow(ctx)
             }
             move != null -> run(ctx) {
                 val (t, a) = move
-                val res = Mt5.modifySl(ctx, t.side, a.sl, a.why)
-                if (res.startsWith("✅")) save(ctx, tracked(ctx).map { if (it.side == t.side) it.copy(sl = a.sl, be = true, lastMod = now) else it })
+                val res = Mt5.modifySl(ctx, t.side, a.sl, a.why, t.entry, t.lot)
+                if (res.startsWith("✅")) save(ctx, tracked(ctx).map { if (it.id == t.id) it.copy(sl = a.sl, be = true, lastMod = now) else it })
                 else if (res.startsWith("ℹ️")) syncNow(ctx)
                 TgBot.send(ctx, "🎯 " + res + "\nราคา ~%.2f · ไม้ %s %.2f lot".format(price, if (t.side == 1) "BUY" else "SELL", t.lot))
             }
@@ -107,7 +109,7 @@ object Manager {
         if (ScreenService.userMt5At < now - 60_000L) try { ScreenService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) } catch (_: Exception) {}
         ScreenService.botLeftAt = System.currentTimeMillis()
         if (snap.error != null) return "⚠️ ซิงก์ MT5 ไม่ได้: ${snap.error}"
-        snap.account?.let { AutoTrader.recordEquity(ctx, it.balance); p.edit().putFloat("mt5_equity", it.equity.toFloat()).putLong("mt5_at", now).apply() }
+        snap.account?.let { AutoTrader.recordEquity(ctx, if (it.equity > 0) minOf(it.balance, it.equity) else it.balance); p.edit().putFloat("mt5_equity", it.equity.toFloat()).putLong("mt5_at", now).apply() }
         snap.quote?.let { q ->
             p.edit().putInt("spread_last", q.spreadPts).apply()
             SignalService.lastBrain?.let { b -> if (q.hasPrice && now - b.lastTime < 20 * 60_000L) p.edit().putFloat("broker_off", ((q.bid + q.ask) / 2 - b.price).toFloat()).apply() }
@@ -117,8 +119,9 @@ object Manager {
         gold.firstOrNull { it.now > 100 }?.let { g -> SignalService.lastBrain?.let { b -> if (now - b.lastTime < 20 * 60_000L && kotlin.math.abs(g.now - b.price) < b.price * 0.02) p.edit().putFloat("broker_off", (g.now - b.price).toFloat()).apply() } }
         val list = tracked(ctx)
         val still = ArrayList<Tracked>(); val closed = ArrayList<Tracked>()
-        for (t in list) {
-            val m = gold.firstOrNull { it.side == t.side }
+        val match = PosMatch.assign(list.map { PosMatch.Key(it.side, it.lot, it.entry) }, gold.map { PosMatch.Key(it.side, it.lot, it.open) })
+        for ((i, t) in list.withIndex()) {
+            val m = match[i]?.let { gold[it] }
             if (m == null) closed.add(t)
             else still.add(if (m.open > 0 && kotlin.math.abs(m.open - t.entry) > 0.05 && !t.be) {
                 val d = m.open - t.entry   // re-anchor to the real fill
@@ -127,7 +130,8 @@ object Manager {
         }
         save(ctx, still)
         // manual positions = gold positions the bot did not open → the bot must never trade against them
-        val manualPos = gold.filter { g -> list.none { it.side == g.side } }
+        val mine = match.values.toSet()
+        val manualPos = gold.filterIndexed { j, _ -> j !in mine }
         val manual = manualPos.map { it.side }.distinct()
         p.edit().putString("manual_sides", manual.joinToString(",")).apply()
         policeManual(ctx, manualPos, still.map { it.side }.toSet(), snap.account?.balance ?: Store(ctx).balance, now)

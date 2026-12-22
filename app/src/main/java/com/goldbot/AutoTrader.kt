@@ -49,8 +49,8 @@ object AutoTrader {
     fun logExternal(ctx: Context, s: String) = log(ctx, s)
     /** A gold position the user opened by hand in MT5 on the other side (seen at the last sync). */
     private fun manualOpposite(ctx: Context, side: Int) = (prefs(ctx).getString("manual_sides", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.contains(-side)
-    /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio. */
-    const val MAX_MINLOT_LOSS = 0.30
+    /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio (was 30% — far above the 1% plan). */
+    const val MAX_MINLOT_LOSS = 0.05
     /** SL distance limits in price units (gold: 1.00 = 100 points). */
     const val MIN_SL = 6.0
     const val MAX_AUTO_SL = 10.0
@@ -303,7 +303,8 @@ object AutoTrader {
         worker.execute {
             // check everything before every order; anything the bot will not do alone goes to the user
             if (!dryRun && r.leg != 2) {
-                val cs = try { preChecks(app, r) } catch (e: Exception) { emptyList() }
+                // fail-closed: a checklist that crashes is a failed checklist, never an empty (= passed) one
+                val cs = try { preChecks(app, r) } catch (e: Exception) { listOf(Check("เช็คลิสต์ทำงานผิดพลาด", false, true, "${e.javaClass.simpleName} — ไม่เปิดไม้")) }
                 val hardBad = cs.filter { !it.ok && it.hard }
                 val softBad = cs.filter { !it.ok && !it.hard }
                 val why = when {
@@ -568,19 +569,26 @@ object AutoTrader {
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         walk(root())
-        pendingRunner = runner
         val bad = said.any { t -> listOf("ผิดพลาด", "ไม่สำเร็จ", "ปฏิเสธ", "ไม่เพียงพอ", "ตลาดปิด", "error", "reject", "invalid", "not enough", "no money", "market closed", "off quotes", "requote").any { t.contains(it, true) } }
-        if (!bad) {
-            // hand the new position to the live manager (break-even at TP1, trailing, close before news)
+        back()
+        // only a position that really appeared in the Trade tab counts as opened (and only then the runner follows)
+        val got = if (bad) null else Mt5.confirmNew(r.side, lot)
+        if (got != null) {
+            pendingRunner = runner
             val off = prefs(ctx).getFloat("broker_off", 0f).toDouble()
-            val entry = if (r.paxgPrices) r.entry + off else r.entry
+            val entry = if (got.open > 0) got.open else if (r.paxgPrices) r.entry + off else r.entry
             val beDist = if (r.leg == 2 && !r.tp1.isNaN()) maxOf(abs(r.tp1 - r.entry), slDist * 0.6) else slDist
             Manager.track(ctx, r.side, lot, entry, slDist, tpDist, beDist, r.leg, r.source)
+        } else prefs(ctx).edit().putLong("sync_due", System.currentTimeMillis() + 60_000L).apply()
+        val noSl = got != null && got.sl == 0.0
+        if (noSl) TgBot.send(ctx, "🚨 ไม้ใหม่ใน MT5 แสดง SL = 0 (ไม่มี SL)! เปิด MT5 ใส่ SL ${fmt(got!!.open - r.side * slDist)} ทันที หรือพิมพ์ /closeall")
+        Mt5.backToChart()
+        return when {
+            bad -> "⚠️ กดส่งแล้วแต่ MT5 แจ้งว่า: ${said.joinToString(" / ")}\n$summary — เช็คในแท็บ Trade"
+            got == null -> "⚠️ กดส่งแล้ว แต่ไม่พบไม้ใหม่ในแท็บเทรด — บอทไม่นับว่าเปิดสำเร็จ (จะซิงก์ MT5 อีกครั้งใน 1 นาที)\n$summary"
+            else -> "✅ เปิดไม้แล้ว — ยืนยันจากแท็บเทรด (ราคาเปิด ${fmt(got.open)}${if (got.sl > 0) " · SL ${fmt(got.sl)}" else ""}): $summary" +
+                (if (said.isNotEmpty()) "\nMT5: ${said.joinToString(" / ")}" else "") + (tradeTabBefore?.let { "\n(ยอดแท็บ Trade ก่อนส่ง: $it)" } ?: "")
         }
-        back()
-        return if (bad) "⚠️ กดส่งแล้วแต่ MT5 แจ้งว่า: ${said.joinToString(" / ")}\n$summary — เช็คในแท็บ Trade"
-        else "✅ ส่งคำสั่งแล้ว: $summary" + (if (said.isNotEmpty()) "\nMT5: ${said.joinToString(" / ")}" else "") +
-            (tradeTabBefore?.let { "\n(ยอดแท็บ Trade ก่อนส่ง: $it)" } ?: "")
     }
 
     // ---------------------------------------------------------------- the flow
@@ -701,7 +709,10 @@ object AutoTrader {
         ScreenService.instance?.let { Store(ctx).lastScan = it.dump() }
         countTrade(ctx)
         back()
-        return "✅ ส่งคำสั่งแล้ว: $summary"
+        val got = Mt5.confirmNew(r.side, lot)
+        Mt5.backToChart()
+        if (got == null) { prefs(ctx).edit().putLong("sync_due", System.currentTimeMillis() + 60_000L).apply(); return "⚠️ กดส่งแล้ว แต่ไม่พบไม้ใหม่ในแท็บเทรด — บอทไม่นับว่าเปิดสำเร็จ\n$summary" }
+        return "✅ เปิดไม้แล้ว — ยืนยันจากแท็บเทรด: $summary"
     }
 }
 

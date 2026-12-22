@@ -99,7 +99,9 @@ object NightLab {
         val span = cs.last().t - cs.first().t
         val base = st.cfg().copy(news = emptyList(), compound = false)
         // 1) review: where did the current setting lose money?
-        val full = Brain(base).run(cs, c1, c2, eur)
+        // look for mistakes only in the early part of the history (before the first test fold), so the fixes are
+        // judged on data they were not built from
+        val full = Brain(base).run(cs.subList(0, (cs.size * Lab.FOLDS.first() * Lab.HOLDOUT).toInt()), c1, c2, eur)
         val (mistakes, fixes) = Lab.mine(Lab.trades(full))
         // 2) test fixes + settings out of sample
         val v = Lab.search(cs, c1, c2, eur, base, deadline, extra = fixes)

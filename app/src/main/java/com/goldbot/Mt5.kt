@@ -161,15 +161,23 @@ object Mt5 {
 
     /**
      * Called inside an order flow with MT5 already open. Reads the Trade tab (real balance, open gold positions)
-     * and the Quotes tab (spread). Returns a reason to skip, or null. A screen it cannot read never blocks the order.
+     * and the Quotes tab (spread). Returns a reason to skip, or null. Fail-closed: if the Trade tab or the account
+     * cannot be read, the order is skipped (an unread screen could hide an open position).
      */
+    /** positions seen just before the order (to recognise the new one afterwards; row texts change with the price) */
+    @Volatile var before: List<Mt5Pos> = emptyList()
     fun preEntry(ctx: Context, side: Int, leg: Int): String? {
         var tries = 0
         while (find("bottom_bar_trade") == null && tries < 4) { back(); tries++ }
-        if (find("bottom_bar_trade") == null) return null
+        if (find("bottom_bar_trade") == null) return "⛔ ข้าม: หาแท็บเทรดใน MT5 ไม่เจอ — ไม่เปิดไม้ตอนที่ตรวจไม้เดิมไม่ได้"
         tab("bottom_bar_trade")
-        readAccount()?.let { a -> AutoTrader.recordEquity(ctx, a.balance); AutoTrader.breaker(ctx, a.balance)?.let { return "⛔ $it" } }
-        val gold = readPositions().filter { GOLD.containsMatchIn(it.symbol) }
+        val a = readAccount() ?: return if (lastZero) "⛔ ข้าม: บัญชีใน MT5 ยอด 0.00 (ไม่มีเงิน/ยังไม่ล็อกอิน)" else "⛔ ข้าม: อ่านยอดเงินในแท็บเทรดไม่ได้ — ไม่เปิดไม้ตอนอ่านบัญชีไม่ได้"
+        // equity includes floating profit/loss: the breakers must see open losses too
+        val eq = if (a.equity > 0) minOf(a.balance, a.equity) else a.balance
+        AutoTrader.recordEquity(ctx, eq); AutoTrader.breaker(ctx, eq)?.let { return "⛔ $it" }
+        val all = readPositions()
+        before = all
+        val gold = all.filter { GOLD.containsMatchIn(it.symbol) }
         if (gold.any { it.side == -side }) return "⏭️ ข้าม: มีไม้ทองฝั่งตรงข้ามเปิดอยู่ใน MT5 — บอทไม่เปิดสวนไม้ที่มีอยู่"
         if (leg != 2 && gold.any { it.side == side }) return "⏭️ ข้าม: มีไม้ทองฝั่งเดียวกันเปิดอยู่แล้ว — บอทเปิดทีละไม้"
         tab("bottom_bar_quotes")
@@ -241,11 +249,15 @@ object Mt5 {
     }
 
     /** Move the stop loss of the bot's gold position(s) on [side] to [sl]. Only ever tightens. */
-    fun modifySl(ctx: Context, side: Int, sl: Double, why: String): String {
+    fun modifySl(ctx: Context, side: Int, sl: Double, why: String, entry: Double = 0.0, lot: Double = 0.0): String {
         trail.setLength(0)
         open(ctx)?.let { return "❌ เลื่อน SL ไม่ได้: $it" }
         tab("bottom_bar_trade")
-        val p = readPositions().firstOrNull { it.side == side } ?: run { tab("bottom_bar_chart"); keepTrail(ctx); return "ℹ️ ไม่พบไม้ฝั่งนี้ใน MT5 แล้ว (อาจปิดไปแล้ว)" }
+        // only gold, only this side; with several, the one whose lot and open price match the bot's trade
+        val cands = readPositions().filter { GOLD.containsMatchIn(it.symbol) && it.side == side }
+        val pick = if (entry > 0 && lot > 0) PosMatch.assign(listOf(PosMatch.Key(side, lot, entry)), cands.map { PosMatch.Key(it.side, it.lot, it.open) })[0]?.let { cands[it] }
+                   else cands.singleOrNull()
+        val p = pick ?: run { tab("bottom_bar_chart"); keepTrail(ctx); return if (cands.isEmpty()) "ℹ️ ไม่พบไม้ฝั่งนี้ใน MT5 แล้ว (อาจปิดไปแล้ว)" else "⏭️ ไม่เลื่อน SL: หาไม้ของบอทไม่ชัด (${cands.size} ไม้ฝั่งเดียวกัน) — ไม่แตะไม้ที่ไม่แน่ใจ" }
         if (p.now > 0 && ((side == 1 && sl >= p.now - 0.3) || (side == -1 && sl <= p.now + 0.3))) { tab("bottom_bar_chart"); return "⏭️ ไม่เลื่อน SL: ${"%.2f".format(sl)} ใกล้/เลยราคาปัจจุบัน ${"%.2f".format(p.now)}" }
         if (!openPositionSheet(p)) { keepTrail(ctx); return "❌ แตะไม้ใน MT5 ไม่ได้" }
         byLabel(Regex("ปรับเปลี่ยนสถานะ|แก้ไขสถานะ|modify", RegexOption.IGNORE_CASE))?.let { click(it); Thread.sleep(1500) }
@@ -266,9 +278,36 @@ object Mt5 {
         click(btn); Thread.sleep(2000)
         snap("หลังกดแก้ไข")
         if (find("bottom_bar_trade") == null) back()
+        if (find("bottom_bar_trade") == null) back()
+        // read it back
+        tab("bottom_bar_trade")
+        val after = readPositions().filter { GOLD.containsMatchIn(it.symbol) && it.side == side && abs(it.lot - p.lot) < 1e-6 && abs(it.open - p.open) < 0.05 }
+        val seen = after.map { it.sl }.firstOrNull { it > 0 }
         tab("bottom_bar_chart"); keepTrail(ctx)
-        return "✅ เลื่อน SL เป็น ${"%.2f".format(sl)} แล้ว ($why)"
+        return when {
+            seen != null && abs(seen - sl) <= 0.05 -> "✅ เลื่อน SL เป็น ${"%.2f".format(sl)} แล้ว — ยืนยันจาก MT5 ($why)"
+            seen != null -> "⚠️ กดแก้ SL แล้ว แต่ MT5 ยังแสดง SL ${"%.2f".format(seen)} (ต้องการ ${"%.2f".format(sl)}) — เช็คใน MT5"
+            else -> "✅ เลื่อน SL เป็น ${"%.2f".format(sl)} แล้ว ($why) · ยืนยันค่าจากหน้าจอไม่ได้ (MT5 ไม่แสดง SL ในรายการ)"
+        }
     }
+
+    /**
+     * After pressing BUY/SELL: is there a NEW gold position on [side] with [lot] that was not in the list before?
+     * Returns it, or null when none appeared within ~6 s.
+     */
+    fun confirmNew(side: Int, lot: Double): Mt5Pos? {
+        repeat(3) { if (find("bottom_bar_trade") == null) back() }
+        repeat(3) {
+            tab("bottom_bar_trade")
+            fun same(p: Mt5Pos) = GOLD.containsMatchIn(p.symbol) && p.side == side && abs(p.lot - lot) < 1e-6
+            val now = readPositions().filter { same(it) }; val was = before.filter { same(it) }
+            if (now.size > was.size) return now.firstOrNull { n -> was.none { abs(it.open - n.open) < 0.005 } } ?: now.last()
+            Thread.sleep(1500)
+        }
+        return null
+    }
+
+    fun backToChart() { if (find("bottom_bar_chart") != null) tab("bottom_bar_chart") }
 
     /** Diagnostic tour with no trading action: Trade tab → tap the first position → modify tab → back → Quotes. */
     fun diag(ctx: Context): String {
