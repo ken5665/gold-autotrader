@@ -825,6 +825,7 @@ object Lab {
         LabCand("ไม่เทรดสวนเทรนด์หลักเลย") { it.copy(allowCounter = false) },
         LabCand("RSI4 รอย่อ/เด้งก่อนเข้า") { it.copy(rsi4Gate = true) },
         LabCand("ต้องมี FVG ยืนยันแรงก่อนเข้า") { it.copy(fvgConfirm = true) },
+        LabCand("Sweep รอ MSS + FVG") { it.copy(sweepMss = true) },
         LabCand("ปิดท่าโซน/Order Block (ZONE)") { it.copy(disabled = it.disabled + "ZONE") },
         LabCand("RSI4 ห้ามไล่ราคา (>90 / <10)") { it.copy(rsi4Chase = 90.0) },
         LabCand("RSI4 ห้ามไล่ราคา (>80 / <20)") { it.copy(rsi4Chase = 80.0) },
@@ -930,6 +931,21 @@ object Lab {
             reason = "ค่าที่ดีกว่าขาดทุนเมื่อคิดค่าใช้จ่าย ×2 — คงค่าเดิม"
         }
         return Verdict(b, tested, null, reason)
+    }
+
+    /** /sweeptest: the plain SWEEP entry against Sweep + MSS + FVG on the same history. */
+    fun compareSweep(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, base: BrainCfg): String {
+        fun line(name: String, cfg: BrainCfg): String {
+            val w = walkForward(cs.subList(0, (cs.size * HOLDOUT).toInt()), c1, c2, eur, cfg)
+            val h = holdout(cs, c1, c2, eur, cfg)
+            val sw = trades(Brain(cfg).run(cs, c1, c2, eur)).filter { it.module == "SWEEP" }
+            fun pct(win: Int, n: Int) = if (n > 0) win * 100.0 / n else 0.0
+            return "\n$name\n" +
+                "• ทั้งระบบ (ทดสอบนอกตัวอย่าง): %d ไม้ · ชนะ %.0f%% · รวม %+.1fR\n".format(w.trades, pct(w.wins, w.trades), w.r) +
+                "• ช่วงท้าย 15%%: %d ไม้ · ชนะ %.0f%% · รวม %+.1fR\n".format(h.trades, pct(h.wins, h.trades), h.r) +
+                "• เฉพาะท่า Sweep (ทั้งช่วง): %d ไม้ · ชนะ %.0f%% · รวม %+.1fR\n".format(sw.size, pct(sw.count { it.r > 0 }, sw.size), sw.sumOf { it.r })
+        }
+        return line("1) ของเดิม", base.copy(sweepMss = false)) + line("2) Sweep+MSS+FVG", base.copy(sweepMss = true))
     }
 
     fun report(v: Verdict, minutes: Long): String {
@@ -1353,5 +1369,26 @@ object PriceOffset {
         val v = typed.replace(",", "").trim().toDoubleOrNull() ?: return null
         val off = Math.round((v - paxg) * 100) / 100.0
         return if (kotlin.math.abs(off) <= paxg * 0.03) off else null
+    }
+}
+
+/** After a liquidity sweep: wait for the market structure to shift, with a fair value gap, before entering. */
+class SweepMss {
+    companion object { const val WAIT = 8 }
+    private var dir = 0
+    private var at = 0
+    private var level = 0.0
+    /** the sweep's own high (sell) or low (buy): the idea is wrong beyond it */
+    var extreme = 0.0; private set
+
+    fun arm(dir: Int, i: Int, extreme: Double, level: Double) { this.dir = dir; at = i; this.extreme = extreme; this.level = level }
+
+    /** Returns [dir] on the candle that confirms the entry, otherwise 0. */
+    fun step(i: Int, h: DoubleArray, l: DoubleArray, c: DoubleArray): Int {
+        if (dir == 0 || i <= at) return 0
+        if (i - at > WAIT || (dir == -1 && h[i] > extreme) || (dir == 1 && l[i] < extreme)) { dir = 0; return 0 }
+        val shifted = if (dir == -1) c[i] < level else c[i] > level
+        if (!shifted || !Fvg.recent(h, l, i, dir, i - at - 1)) return 0
+        return dir.also { dir = 0 }
     }
 }

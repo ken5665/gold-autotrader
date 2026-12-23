@@ -103,15 +103,15 @@ class Store(ctx: Context) {
         contract = contract, maxDayR = maxDayR, cost = cost, disabled = disabled,
         councilMin = d("t_council", 5.0).toInt(), minSlAtr = d("t_minsl", 0.8), sessStartH = d("t_sess", 8.0).toInt(), quantVeto = d("t_qveto", 0.1),
         blockHours = (p.getString("t_block", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.toSet(), allowCounter = p.getBoolean("t_counter", true),
-        rsi4Gate = p.getBoolean("t_rsi4", false), rsi4Chase = d("t_chase", 0.0), fvgConfirm = p.getBoolean("t_fvg", false)
+        rsi4Gate = p.getBoolean("t_rsi4", false), rsi4Chase = d("t_chase", 0.0), fvgConfirm = p.getBoolean("t_fvg", false), sweepMss = p.getBoolean("t_mss", false)
     )
     /** values tuned by the night lab */
     fun applyTuned(c: BrainCfg) { putD("t_council", c.councilMin.toDouble()); putD("t_minsl", c.minSlAtr); putD("t_sess", c.sessStartH.toDouble()); putD("t_qveto", c.quantVeto); tp1R = c.tp1R; tp2R = c.tp2R
-        p.edit().putString("t_block", c.blockHours.joinToString(",")).putBoolean("t_counter", c.allowCounter).putBoolean("t_rsi4", c.rsi4Gate).putBoolean("t_fvg", c.fvgConfirm).apply(); putD("t_chase", c.rsi4Chase); disabled = c.disabled }
+        p.edit().putString("t_block", c.blockHours.joinToString(",")).putBoolean("t_counter", c.allowCounter).putBoolean("t_rsi4", c.rsi4Gate).putBoolean("t_fvg", c.fvgConfirm).putBoolean("t_mss", c.sweepMss).apply(); putD("t_chase", c.rsi4Chase); disabled = c.disabled }
     fun tunedJson(): String = JSONObject().put("c", d("t_council", 5.0)).put("m", d("t_minsl", 0.8)).put("s", d("t_sess", 8.0)).put("q", d("t_qveto", 0.1)).put("t1", tp1R).put("t2", tp2R)
-        .put("b", p.getString("t_block", "")).put("ct", p.getBoolean("t_counter", true)).put("off", disabled.joinToString(",")).put("r4", p.getBoolean("t_rsi4", false)).put("ch", d("t_chase", 0.0)).put("fvg", p.getBoolean("t_fvg", false)).toString()
+        .put("b", p.getString("t_block", "")).put("ct", p.getBoolean("t_counter", true)).put("off", disabled.joinToString(",")).put("r4", p.getBoolean("t_rsi4", false)).put("ch", d("t_chase", 0.0)).put("fvg", p.getBoolean("t_fvg", false)).put("mss", p.getBoolean("t_mss", false)).toString()
     fun restoreTuned(js: String) { val o = JSONObject(js); putD("t_council", o.optDouble("c", 5.0)); putD("t_minsl", o.optDouble("m", 0.8)); putD("t_sess", o.optDouble("s", 8.0)); putD("t_qveto", o.optDouble("q", 0.1)); tp1R = o.optDouble("t1", 1.0); tp2R = o.optDouble("t2", 2.0)
-        p.edit().putString("t_block", o.optString("b", "")).putBoolean("t_counter", o.optBoolean("ct", true)).putBoolean("t_rsi4", o.optBoolean("r4", false)).putBoolean("t_fvg", o.optBoolean("fvg", false)).apply(); putD("t_chase", o.optDouble("ch", 0.0)); disabled = o.optString("off", "").split(",").filter { it.isNotBlank() }.toSet() }
+        p.edit().putString("t_block", o.optString("b", "")).putBoolean("t_counter", o.optBoolean("ct", true)).putBoolean("t_rsi4", o.optBoolean("r4", false)).putBoolean("t_fvg", o.optBoolean("fvg", false)).putBoolean("t_mss", o.optBoolean("mss", false)).apply(); putD("t_chase", o.optDouble("ch", 0.0)); disabled = o.optString("off", "").split(",").filter { it.isNotBlank() }.toSet() }
     /** modules switched off by the last real-data backtest */
     var disabled: Set<String>
         get() = (p.getString("mods_off", "") ?: "").split(",").filter { it.isNotBlank() }.toSet()

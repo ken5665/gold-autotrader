@@ -20,6 +20,23 @@ var failures = 0
 
 fun main() {
     run {
+        // sweep at bar 2 (high 112), minor low 100; bar 4 closes below it leaving a bearish gap
+        val h = doubleArrayOf(105.0, 106.0, 112.0, 107.0, 101.0, 99.0)
+        val l = doubleArrayOf(100.0, 101.0, 104.0, 103.0, 96.0, 95.0)
+        val c = doubleArrayOf(104.0, 105.0, 105.0, 104.0, 97.0, 96.0)
+        val w = SweepMss(); w.arm(-1, 2, 112.0, 100.0)
+        check("mss: waits while structure holds", w.step(3, h, l, c) == 0)
+        check("mss: fires on break with fvg", w.step(4, h, l, c) == -1 && w.extreme == 112.0)
+        check("mss: fires only once", w.step(5, h, l, c) == 0)
+        val x = SweepMss(); x.arm(-1, 2, 106.5, 100.0)
+        check("mss: cancelled when sweep extreme is exceeded", x.step(3, h, l, c) == 0 && x.step(4, h, l, c) == 0)
+        val y = SweepMss(); y.arm(-1, 2, 112.0, 100.0)
+        val l2 = l.copyOf(); val h2 = h.copyOf(); h2[4] = 104.5
+        check("mss: break without fvg does not fire", y.step(4, h2, l2, c) == 0)
+        val z = SweepMss(); z.arm(-1, 2, 112.0, 100.0)
+        check("mss: expires", z.step(2 + SweepMss.WAIT + 1, DoubleArray(20) { 101.0 }, DoubleArray(20) { 90.0 }, DoubleArray(20) { 91.0 }) == 0)
+    }
+    run {
         require(PriceOffset.from("3650.5", 3660.0) == -9.5) { "offset basic" }
         require(PriceOffset.from("3,650.50", 3640.5) == 10.0) { "offset comma" }
         require(PriceOffset.from("365", 3660.0) == null) { "offset typo" }
@@ -413,6 +430,9 @@ fun main() {
         val n0 = Brain(base).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
         val nf = Brain(base.copy(fvgConfirm = true)).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
         check("fvg filter: never more entries", nf <= n0, "$n0 → $nf")
+        val cmp = Lab.compareSweep(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, base)
+        println(cmp)
+        check("sweep compare: reports both versions", cmp.contains("ของเดิม") && cmp.contains("Sweep+MSS+FVG"))
         println(m.text())
     }
     check("news today: lists avoid window", NewsBrain.today(listOf(nfp), t10).contains("งดเทรด"))

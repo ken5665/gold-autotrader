@@ -31,6 +31,8 @@ data class BrainCfg(
     val rsi4Gate: Boolean = false, val rsi4Chase: Double = 0.0,
     /** require an unfilled fair value gap in the trade's direction within the last 12 candles (displacement proof) */
     val fvgConfirm: Boolean = false,
+    /** SWEEP entries wait for a market structure shift with a fair value gap after the sweep (ICT model 1) */
+    val sweepMss: Boolean = false,
     val atrLen: Int = 14, val minSlAtr: Double = 0.8, val maxSlAtr: Double = 3.0,
     val tp1R: Double = 1.0, val tp2R: Double = 2.0, val tp1Pct: Int = 50, val moveBE: Boolean = true,
     val cost: Double = 0.3,
@@ -381,6 +383,7 @@ class Brain(private val c: BrainCfg) {
         // previous/today BKK-day high & low for the SWEEP module (levels formed before the current bar)
         var dHi = Double.NaN; var dLo = Double.NaN; var pdh = Double.NaN; var pdl = Double.NaN; var liqDay = -1
         var sweptH = Double.NaN; var sweptL = Double.NaN
+        val mssSell = SweepMss(); val mssBuy = SweepMss()
         var regKind = "trans"; var regDir = 0; var t1 = 0; var t2 = 0; var t3 = 0
         var confL = 50.0; var confS = 50.0
         var dayStop = false; var cooling = false; var newsBlock = false; var inSess = true
@@ -646,6 +649,19 @@ class Brain(private val c: BrainCfg) {
             // ---- SWEEP: the user's style "ขึ้นไม่พ้นแล้วตบลง" — with the main trend down, price runs up into an old
             // high (last swing high / previous-day high / today's earlier high), pokes at or through it and closes back
             // below with a bearish rejection candle → SELL; mirror "ลงไม่พ้นแล้วเด้งขึ้น" in an up trend → BUY
+            if (c.sweepMss && cMod == -1 && !newsBlock && allowed(6)) {
+                val s = mssSell.step(i, h, l, cl); val b = mssBuy.step(i, h, l, cl)
+                val d = if (s != 0) s else b
+                if (d != 0) {
+                    cDir = d; cMod = 6
+                    cSL = clampSL(cl[i], (if (d == 1) mssBuy else mssSell).extreme - d * a * 0.3, d)
+                    val r0 = abs(cl[i] - cSL)
+                    cTP1 = cl[i] + d * r0
+                    val liq = if (d == 1) listOf(if (!phUsed) lastPH else Double.NaN, pdh).filter { !it.isNaN() && it - cl[i] >= r0 * 1.5 }.minOrNull()
+                              else listOf(if (!plUsed) lastPL else Double.NaN, pdl).filter { !it.isNaN() && cl[i] - it >= r0 * 1.5 }.maxOrNull()
+                    cTP2 = liq ?: (cl[i] + d * r0 * 2)
+                }
+            }
             if (cMod == -1 && !newsBlock && allowed(6)) {
                 val range = h[i] - l[i]
                 val upWick = h[i] - max(o[i], cl[i]); val dnWick = min(o[i], cl[i]) - l[i]
@@ -656,7 +672,9 @@ class Brain(private val c: BrainCfg) {
                     val lv = listOf(if (!phUsed) lastPH else Double.NaN, pdh, todayHiPrev).filter {
                         !it.isNaN() && it != sweptH && h[i] >= it - a * 0.1 && h[i] <= it + a * 1.5 && cl[i] < it - a * 0.05 && lo12 <= it - a * 1.5
                     }.maxOrNull()
-                    if (lv != null) {
+                    if (lv != null && c.sweepMss) {
+                        sweptH = lv; mssSell.arm(-1, i, max(h[i], lv), Ind.lowest(l, i, 5))
+                    } else if (lv != null) {
                         cDir = -1; cMod = 6; sweptH = lv
                         cSL = clampSL(cl[i], max(h[i], lv) + a * 0.3, -1)
                         val r0 = abs(cl[i] - cSL)
@@ -668,7 +686,9 @@ class Brain(private val c: BrainCfg) {
                     val lv = listOf(if (!plUsed) lastPL else Double.NaN, pdl, todayLoPrev).filter {
                         !it.isNaN() && it != sweptL && l[i] <= it + a * 0.1 && l[i] >= it - a * 1.5 && cl[i] > it + a * 0.05 && hi12 >= it + a * 1.5
                     }.minOrNull()
-                    if (lv != null) {
+                    if (lv != null && c.sweepMss) {
+                        sweptL = lv; mssBuy.arm(1, i, min(l[i], lv), Ind.highest(h, i, 5))
+                    } else if (lv != null) {
                         cDir = 1; cMod = 6; sweptL = lv
                         cSL = clampSL(cl[i], min(l[i], lv) - a * 0.3, 1)
                         val r0 = abs(cl[i] - cSL)

@@ -96,6 +96,16 @@ object NightLab {
         }.apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
+    fun sweepTest(ctx: Context): String {
+        val st = Store(ctx)
+        val d = RealGold.load(ctx, st.interval, 20_000)
+        if (d.cs.size < 3000) return "โหลดราคาย้อนหลังไม่พอ (${d.cs.size} แท่ง)"
+        val days = (d.cs.last().t - d.cs.first().t) / 86_400_000L
+        val base = st.cfg().copy(news = emptyList(), compound = false)
+        return "🧪 เทียบท่า Sweep · ข้อมูล $days วัน · ${d.source}\n" + Lab.compareSweep(d.cs, d.c1, d.c2, d.eur, base) +
+            "\nเครื่องมือนี้แค่รายงาน ไม่ได้เปลี่ยนค่า ห้องวิจัยจะเปิดใช้เองเมื่อผ่านเกณฑ์"
+    }
+
     private fun run(ctx: Context, budgetMs: Long) {
         val t0 = System.currentTimeMillis(); val deadline = t0 + budgetMs
         val st = Store(ctx); val p = prefs(ctx)
