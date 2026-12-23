@@ -125,6 +125,7 @@ object TgBot {
             }
             if (cmd == "/ai_reset") { AiBrain.clearHistory(ctx); send(ctx, "🧠 ล้างความจำบทสนทนาแล้ว"); continue }
             val reply = (if (cmd == "/calc") MoneyCalc.command(text.substringAfter(' ', ""), Store(ctx).contract)
+                else if (cmd == "/price") price(ctx, text.substringAfter(' ', "").trim())
                 else if (cmd == "/target") target(ctx, text.substringAfter(' ', "").trim())
                 else if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
                 else handle(ctx, cmd)) ?: continue
@@ -152,7 +153,7 @@ object TgBot {
                 if (g != null) "🔒 ยังเปิดเงินจริงไม่ได้: $g"
                 else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)" }
             }
-            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + RealGold.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
+            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + offsetText(ctx) + "\n" + RealGold.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
                 " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
             "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
@@ -162,7 +163,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }
@@ -205,5 +206,16 @@ object TgBot {
         if (r.optBoolean("ok")) "ส่งแล้ว ✅" else "ส่งไม่ได้: " + r.optString("description")
     } catch (e: Exception) {
         "ส่งไม่ได้: ${e.javaClass.simpleName}"
+    }
+
+    private fun offsetText(ctx: Context): String = "ส่วนต่างราคาโบรก−ข้อมูลบอท: %+.2f".format(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getFloat("broker_off", 0f))
+
+    /** /price <price now on MT5>: align every price the bot shows with the broker's chart. */
+    private fun price(ctx: Context, typed: String): String {
+        if (typed.isEmpty()) return offsetText(ctx) + "\nวิธีปรับ: ดูราคาทองใน MT5 ตอนนี้ แล้วพิมพ์ /price 3650.50 (ใส่ราคาที่เห็น)"
+        val feed = Market.price() ?: return "ดึงราคาไม่ได้ ลองใหม่อีกครั้ง"
+        val off = PriceOffset.from(typed, feed) ?: return "ราคา \"$typed\" ต่างจากตลาด (~%.2f) มากเกินไป เช็คว่าพิมพ์ถูกไหม".format(feed)
+        ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).edit().putFloat("broker_off", off.toFloat()).apply()
+        return "✅ ปรับราคาแล้ว: ส่วนต่าง %+.2f\nราคาที่บอทแจ้งหลังจากนี้จะเทียบกับ MT5".format(off)
     }
 }

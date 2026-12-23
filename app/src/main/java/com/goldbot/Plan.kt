@@ -1345,3 +1345,13 @@ object Fvg {
         return false
     }
 }
+
+/** Difference between the broker's gold price and our PAXG feed, from a price the user reads off MT5. */
+object PriceOffset {
+    /** null when the text is not a price or is more than 3% from the feed (most likely a typo). */
+    fun from(typed: String, paxg: Double): Double? {
+        val v = typed.replace(",", "").trim().toDoubleOrNull() ?: return null
+        val off = Math.round((v - paxg) * 100) / 100.0
+        return if (kotlin.math.abs(off) <= paxg * 0.03) off else null
+    }
+}

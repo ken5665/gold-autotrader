@@ -19,6 +19,13 @@ fun check(name: String, ok: Boolean, detail: String = "") { println((if (ok) "PA
 var failures = 0
 
 fun main() {
+    run {
+        require(PriceOffset.from("3650.5", 3660.0) == -9.5) { "offset basic" }
+        require(PriceOffset.from("3,650.50", 3640.5) == 10.0) { "offset comma" }
+        require(PriceOffset.from("365", 3660.0) == null) { "offset typo" }
+        require(PriceOffset.from("abc", 3660.0) == null) { "offset text" }
+        println("PASS price offset")
+    }
     // 1) momentum market: trend features should get positive weight and the ensemble should be right more often than not
     val cs = series(1500, 1, 0.2, 0.0, 0.35)
     val atr = Ind.rma(Ind.tr(cs), 14)
