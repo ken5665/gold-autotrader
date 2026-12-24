@@ -34,6 +34,9 @@ object ZoneWatch {
             val r4 = ZoneScan.rsi4(cs); rsi4 = HashMap(rsi4).apply { put(tf, r4) }
             if (!on(ctx) || !Session.open(now) || now - cs.last().ct > 10 * 60_000L) continue
             val atr = ZoneScan.atr(cs)
+            // the condition on the zone card has just been met on H1
+            if (tf == "1h") for (z in ZonePlans.plans(cs.filter { Story.goldOpen(it.t) }, map["4h"] ?: emptyList()))
+                if (z.state == ZoneState.READY && fresh(ctx, "READY|${z.zone.t}|${z.dir}|${cs.last().t / 28_800_000L}", now)) msgs.add(0, ZonePlans.ready(z, cs.last().c, off))
             if (tf == "15m" || tf == "1h" || tf == "4h") Structure.flip(cs, tf)?.let { f ->
                 if (tf == "15m" && f.stage == "CONFIRM") return@let            // M15 only for early warnings
                 if (fresh(ctx, "FLIP|$tf|${f.stage}|${f.dir}|${f.level.toLong()}", now)) {
@@ -58,6 +61,7 @@ object ZoneWatch {
         val send = msgs.take(room)
         p.edit().putInt("zone_n", p.getInt("zone_n", 0) + send.size).apply()
         TgBot.send(ctx, "🧱 โครงสร้าง/ดีมาน/ซัพพลาย อัปเดต\n\n" + send.joinToString("\n") + "\n(แจ้งเตือนอัตโนมัติ ไม่ใช่คำสั่งเทรด — บอทเข้าไม้เองเฉพาะเมื่อผ่านเช็คลิสต์)")
+        ZoneCard.push(ctx)
     }
 
     /** true the first time a key is seen (kept 3 days). */

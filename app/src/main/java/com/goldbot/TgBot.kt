@@ -113,7 +113,7 @@ object TgBot {
                 "/realdata" -> { send(ctx, RealGold.status(ctx) + "\n(ใส่/ทดสอบ key ได้ในแอพเท่านั้น — ห้ามส่ง key ในกลุ่ม)"); continue }
                 "/odds", "/tm" -> { val a = text.trim().split(Regex("\\s+")).drop(1); heavy(ctx) { send(ctx, TmCache.command(ctx, a)) }; continue }
                 "/labhistory", "/lab_history" -> { send(ctx, NightLab.history(ctx)); continue }
-                "/zones", "/zone" -> { send(ctx, ZoneWatch.text(ctx)); continue }
+                "/zones", "/zone" -> { send(ctx, ZoneWatch.text(ctx)); heavy(ctx) { card(ctx) }; continue }
                 "/zones_on" -> { ZoneWatch.setOn(ctx, true); send(ctx, "🧱 เปิดแจ้งเตือนดีมาน/ซัพพลาย กลับตัว และเบรกเอาท์ (M5–D1) แล้ว"); continue }
                 "/zones_off" -> { ZoneWatch.setOn(ctx, false); send(ctx, "🧱 ปิดแจ้งเตือนโซนแล้ว (/zones ยังดูโซนได้)"); continue }
                 "/story" -> { heavy(ctx) { sendOk(ctx, try { StoryWatch.summary(ctx) } catch (e: Exception) { "โหลดประวัติราคาไม่ได้: ${e.javaClass.simpleName}" }) }; send(ctx, "📖 กำลังเปิดประวัติราคาทอง (ครั้งแรกอาจใช้ 1–2 นาที)…"); continue }
@@ -135,9 +135,12 @@ object TgBot {
                 else if (cmd == "/take") AutoTrader.take(ctx, text.substringAfter(' ', "").trim().removePrefix("#").toIntOrNull() ?: -1)
                 else handle(ctx, cmd)) ?: continue
             send(ctx, reply)
+            if (cmd == "/price" || cmd == "/plan") heavy(ctx) { card(ctx) }      // every price answer comes with the boxes
         }
         if (next != off) p.edit().putLong("bot_offset", next).apply()
     }
+
+    private fun card(ctx: Context) { if (try { !ZoneCard.send(ctx) } catch (_: Exception) { true }) sendOk(ctx, "🧱 วาดกรอบดีมาน/ซัพพลายไม่ได้ตอนนี้ (โหลดราคาไม่สำเร็จ) ลอง /zones อีกครั้ง") }
 
     private fun target(ctx: Context, arg: String): String {
         val st = Store(ctx)
@@ -168,7 +171,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /story อ่านกราฟ+สถิติ+คะแนน · /story_demo ตัวอย่างพร้อมรูป · /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /sweeptest เทียบ Sweep กับ Sweep+MSS+FVG · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /zones กรอบดีมาน-ซัพพลาย+เงื่อนไขที่รอ · /story อ่านกราฟ+สถิติ+คะแนน · /story_demo ตัวอย่างพร้อมรูป · /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /sweeptest เทียบ Sweep กับ Sweep+MSS+FVG · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }

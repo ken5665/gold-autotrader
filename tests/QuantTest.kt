@@ -493,6 +493,35 @@ fun main() {
         check("story: score", sc == Story.Score(2, 1, 1) && Story.reveal(-1, t0, StoryOut(1, 1.0, 3.0), sc).startsWith("✅"))
     }
 
+    // 15) zone card: a demand box, from waiting to confirmed to broken
+    run {
+        fun cd(i: Int, o: Double, c: Double, up: Double = 0.3, dn: Double = 0.3) = Candle(i * 3600_000L, o, maxOf(o, c) + up, minOf(o, c) - dn, c, 0.0, (i + 1) * 3600_000L)
+        val b = ArrayList<Candle>(); var p = 1000.0
+        fun go(c: Double, up: Double = 0.3, dn: Double = 0.3) { b.add(cd(b.size, p, c, up, dn)); p = c }
+        repeat(40) { go(if (it % 2 == 0) 1000.4 else 1000.0) }
+        go(1003.0); go(1006.0); go(1009.0); go(1009.5); go(1009.0); go(1008.5)
+        val w = ZonePlans.plans(b).single { it.zone.demand }
+        check("zone card: waits while price is away", w.state == ZoneState.WAIT && w.near < 1002 && w.far < w.near && w.stop < w.broken && w.broken < w.far, "$w")
+        go(1004.0); go(w.near - 0.1, 0.3, 0.1)
+        check("zone card: inside", ZonePlans.plans(b).single { it.zone.demand }.state == ZoneState.INSIDE)
+        val inside = ArrayList(b); val pi = p
+        go(1005.5)
+        check("zone card: confirmation candle", ZonePlans.plans(b).single { it.zone.demand }.state == ZoneState.READY)
+        b.clear(); b.addAll(inside); p = pi; go(w.near + 0.2)
+        check("zone card: a weak close is not a confirmation", ZonePlans.plans(b).single { it.zone.demand }.state == ZoneState.INSIDE)
+        b.clear(); b.addAll(inside); p = pi; go(w.far - 3.0)
+        check("zone card: a broken zone disappears", ZonePlans.plans(b).none { it.zone.demand })
+        val z = w.zone
+        val mir = SDZone("1h", false, 2000 - z.hi, 2000 - z.lo, z.t, z.strength, z.tests)
+        fun m(c: Candle) = Candle(c.t, 2000 - c.o, 2000 - c.l, 2000 - c.h, 2000 - c.c, 0.0, c.ct)
+        val up = cd(99, w.near + 0.1, 1005.5); val pr = inside.last()
+        check("zone card: supply mirrors demand", ZonePlans.confirmed(pr, up, z) && ZonePlans.confirmed(m(pr), m(up), mir))
+        val two = listOf(w.copy(h4 = true), ZonePlan(mir.copy(lo = 14010.0, hi = 14020.0), ZoneState.WAIT, true, 10.0))
+        val t = ZonePlans.text(two, 14000.0, 2.5, 0L, false)
+        check("zone card: caption fits a photo", t.length <= 1024 && t.contains("14,012.50") && t.contains("/price"), "${t.length}")
+        println(t)
+    }
+
     println(if (failures == 0) "ALL PASSED" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }
