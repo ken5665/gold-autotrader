@@ -448,6 +448,51 @@ fun main() {
     check("brief has quote, fortune, number, goals", listOf("คำคม", "ดวง", "เลขประจำวัน", "เป้าหมาย", "+$0.35").all { b1.contains(it) })
     println(b1)
 
+    // 14) chart story: one hand-made "tested the old high, failed, slapped down"
+    run {
+        val t0 = 1_760_313_600_000L                       // Monday 2025-10-13 00:00 UTC
+        fun build(tail: List<Double>): List<Candle> {
+            val cl = ArrayList<Double>()
+            for (i in 0 until 220) cl.add(1000.0 + (if (i % 2 == 0) 0.4 else -0.4))
+            cl.addAll(listOf(1002.0, 1004.0, 1006.0, 1008.0, 1010.0, 1008.0, 1006.0, 1004.0, 1002.0, 1000.0, 1001.0, 1003.0, 1005.0, 1007.0, 1009.7))   // old high at 224, retest at 234
+            cl.addAll(tail)
+            return cl.mapIndexed { i, c -> val o = if (i == 0) c else cl[i - 1]
+                Candle(t0 + i * 3600_000L, o, maxOf(o, c) + 0.3, minOf(o, c) - 0.3, c, 0.0, t0 + (i + 1) * 3600_000L) }
+        }
+        val slap = build(listOf(1006.0)); val hs = Story.scan(slap)
+        val h = hs.lastOrNull { it.i == slap.lastIndex }
+        check("story: failed old high is found on the slap candle", h != null && h.dir == -1 && abs(h.level - 1010.3) < 1e-6 && h.levelAt == 224, "$h")
+        check("story: no hit when price closes through", Story.scan(build(listOf(1013.0))).none { it.i == 235 })
+        check("story: no hit without a slap", Story.scan(build(listOf(1009.6))).none { it.i == 235 })
+        val mir = slap.map { Candle(it.t, 2000 - it.o, 2000 - it.l, 2000 - it.h, 2000 - it.c, 0.0, it.ct) }
+        val hm = Story.scan(mir).lastOrNull { it.i == mir.lastIndex }
+        check("story: mirror at an old low", hm != null && hm.dir == 1 && abs(hm.level - 989.7) < 1e-6)
+        // future candles never change a past detection
+        val lng = series(3000, 5, 0.1, 0.0); val full = Story.scan(lng)
+        check("story: no look-ahead", listOf(900, 1500, 2222).all { n -> Story.scan(lng.take(n)) == full.filter { it.i < n } }, "${full.size} hits")
+
+        fun out(vararg c: Double) = Story.outcome(build(listOf(1006.0) + c.toList()), 235, -1, 3.0)
+        check("story: outcome waits for all 4 candles", out(1005.0, 1004.5, 1004.0) == null)
+        check("story: outcome with", out(1005.0, 1002.0, 1002.0, 1002.0)?.move == 1)
+        check("story: outcome against", out(1007.0, 1009.5, 1000.0, 990.0)?.move == -1)
+        check("story: outcome flat", out(1005.5, 1006.0, 1005.5, 1005.0)?.let { it.move == 0 && abs(it.usd - 1.0) < 1e-9 } == true)
+        val both = build(listOf(1006.0)) + listOf(1, 2, 3, 4).map { Candle(it.toLong(), 1006.0, 1016.0, 996.0, 1006.0) }
+        check("story: both sides in one candle counts against", Story.outcome(both, 235, -1, 3.0)?.move == -1)
+
+        fun st(n: Int, avg: Double, se: Double, old: Double = avg, new: Double = avg, good: Int = n * 6 / 10) = StoryStat(n, good, n - good, 0, avg, se, old, new, 40.0, true)
+        check("story: green needs everything", Story.light(st(200, 0.2, 0.05), false) == StoryLight.GREEN)
+        check("story: few cases never green", Story.light(st(29, 0.9, 0.01), false) == StoryLight.YELLOW && Story.light(st(50, 0.9, 0.01), false) == StoryLight.YELLOW)
+        check("story: one bad half is not green", Story.light(st(200, 0.2, 0.05, new = -0.01), false) == StoryLight.YELLOW)
+        check("story: losing or news is red", Story.light(st(200, -0.2, 0.05), false) == StoryLight.RED && Story.light(st(200, 0.2, 0.05), true) == StoryLight.RED)
+        check("story: random data is never green", listOf(-1, 1).all { d -> listOf(true, false).all { w -> Story.light(Story.stat(lng, full, d, w, 0.3), false) != StoryLight.GREEN } })
+        check("story: weekend is not gold", !Story.goldOpen(t0 - 36 * 3600_000L) && !Story.goldOpen(t0 - 3 * 3600_000L) && Story.goldOpen(t0 - 3600_000L) && Story.goldOpen(t0))
+        val msg = Story.text(h!!, st(388, -0.1, 0.04), StoryLight.RED, 2.0, slap[h.levelAt].t, slap[h.i].ct, false)
+        check("story: message fits a photo caption and uses broker prices", msg.length <= 1024 && msg.contains("1,012.30"), "${msg.length}")
+        check("story: small samples claim nothing", Story.statText(-1, 3.0, st(12, 0.5, 0.1)).let { it.contains("เชื่อไม่ได้") && !it.contains("%") })
+        val sc = Story.Score().add(1).add(-1).add(0).add(1)
+        check("story: score", sc == Story.Score(2, 1, 1) && Story.reveal(-1, t0, StoryOut(1, 1.0, 3.0), sc).startsWith("✅"))
+    }
+
     println(if (failures == 0) "ALL PASSED" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }

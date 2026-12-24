@@ -116,6 +116,10 @@ object TgBot {
                 "/zones", "/zone" -> { send(ctx, ZoneWatch.text(ctx)); continue }
                 "/zones_on" -> { ZoneWatch.setOn(ctx, true); send(ctx, "🧱 เปิดแจ้งเตือนดีมาน/ซัพพลาย กลับตัว และเบรกเอาท์ (M5–D1) แล้ว"); continue }
                 "/zones_off" -> { ZoneWatch.setOn(ctx, false); send(ctx, "🧱 ปิดแจ้งเตือนโซนแล้ว (/zones ยังดูโซนได้)"); continue }
+                "/story" -> { heavy(ctx) { sendOk(ctx, try { StoryWatch.summary(ctx) } catch (e: Exception) { "โหลดประวัติราคาไม่ได้: ${e.javaClass.simpleName}" }) }; send(ctx, "📖 กำลังเปิดประวัติราคาทอง (ครั้งแรกอาจใช้ 1–2 นาที)…"); continue }
+                "/story_demo" -> { heavy(ctx) { try { StoryWatch.demo(ctx) } catch (e: Exception) { sendOk(ctx, "ทำตัวอย่างไม่ได้: ${e.javaClass.simpleName}") } }; send(ctx, "📖 กำลังวาดตัวอย่าง…"); continue }
+                "/story_on" -> { StoryWatch.setOn(ctx, true); send(ctx, "📖 เปิดอ่านกราฟเป็นภาษาคน + เฉลยย้อนหลังแล้ว"); continue }
+                "/story_off" -> { StoryWatch.setOn(ctx, false); send(ctx, "📖 ปิดอ่านกราฟอัตโนมัติแล้ว (/story ยังดูสถิติได้)"); continue }
                 "/lab_now" -> { if (NightLab.running) send(ctx, "🌙 ห้องวิจัยกำลังรันอยู่แล้ว") else { NightLab.start(ctx, 3600_000L); send(ctx, "🌙 เริ่มห้องวิจัยแล้ว (สูงสุด 1 ชม.) ผลจะส่งมาที่นี่") }; continue }
                 "/sweeptest" -> { heavy(ctx) { sendOk(ctx, try { NightLab.sweepTest(ctx) } catch (e: Exception) { "ทดสอบไม่สำเร็จ: ${e.javaClass.simpleName}" }) }; send(ctx, "🧪 กำลังเทียบ Sweep เดิมกับ Sweep+MSS+FVG (อาจใช้หลายนาที)…"); continue }
                 "/newsbt" -> { heavy(ctx) { sendOk(ctx, try { NewsBot.backtest(ctx) } catch (e: Exception) { "📰 Backtest เทรดข่าวไม่สำเร็จ: ${e.javaClass.simpleName}" }) }; send(ctx, "📰 กำลังโหลดราคาทองย้อนหลัง ~8 เดือน แล้วทดสอบท่าเทรดข่าว (1–3 นาที)…"); continue }
@@ -164,7 +168,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /sweeptest เทียบ Sweep กับ Sweep+MSS+FVG · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> "คำสั่ง: /story อ่านกราฟ+สถิติ+คะแนน · /story_demo ตัวอย่างพร้อมรูป · /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /sweeptest เทียบ Sweep กับ Sweep+MSS+FVG · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
             else -> null
         }
     }
@@ -189,6 +193,27 @@ object TgBot {
             try { call(token(ctx), "sendMessage", "chat_id=" + enc(chatId(ctx)) + "&text=" + enc(part) + "&disable_web_page_preview=true").optBoolean("ok") }
             catch (_: Exception) { false }
         }
+    }
+
+    /** A picture with a caption (Telegram allows 1024 characters; longer text follows as its own message). Background thread only. */
+    fun sendPhoto(ctx: Context, png: ByteArray, caption: String): Boolean {
+        if (!ready(ctx)) return false
+        return try {
+            val b = "goldbot" + System.nanoTime()
+            val con = URL("https://api.telegram.org/bot${token(ctx)}/sendPhoto").openConnection() as HttpURLConnection
+            con.connectTimeout = 10_000; con.readTimeout = 30_000
+            con.requestMethod = "POST"; con.doOutput = true
+            con.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
+            con.outputStream.use { o ->
+                fun field(k: String, v: String) = o.write("--$b\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n".toByteArray())
+                field("chat_id", chatId(ctx))
+                if (caption.length <= 1024) field("caption", caption)
+                o.write("--$b\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"chart.png\"\r\nContent-Type: image/png\r\n\r\n".toByteArray())
+                o.write(png); o.write("\r\n--$b--\r\n".toByteArray())
+            }
+            val ok = (if (con.responseCode in 200..299) con.inputStream else con.errorStream).bufferedReader().use { JSONObject(it.readText()) }.optBoolean("ok")
+            ok && (caption.length <= 1024 || sendOk(ctx, caption))
+        } catch (_: Exception) { false }
     }
 
     fun send(ctx: Context, text: String) {

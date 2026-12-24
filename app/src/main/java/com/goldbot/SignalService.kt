@@ -357,6 +357,7 @@ class SignalService : Service() {
                     lastCheckAt = System.currentTimeMillis()
                     checkOnce(this, notifyNew = true)
                     try { ZoneWatch.tick(this) } catch (_: Exception) {}
+                    try { StoryWatch.tick(this) } catch (_: Exception) {}
                     try { morningBrief(this, false) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"

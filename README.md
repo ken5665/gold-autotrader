@@ -19,6 +19,7 @@ Releases → latest → GoldAutoTrader.apk (GitHub Actions สร้างให
 | `TgBot.kt` / `Telegram.kt` | คำสั่งและแจ้งเตือน Telegram |
 | `NightLab.kt` / `Backtest.kt` / `NewsBot.kt` | ห้องวิจัย: กลางคืน 01:00 (3 ชม.), เสาร์–อาทิตย์ทั้งวัน; walk-forward นอกตัวอย่าง, ปรับได้สูงสุด 2 ค่า/สุดสัปดาห์, ย้อนกลับเองถ้า 14 วันแย่ลง |
 | `ZoneWatch.kt` | แจ้งเตือนดีมาน/ซัพพลาย กลับตัว เบรกเอาท์ กลับหน้าเทรด M5–D1 |
+| `Story.kt` / `StoryChart.kt` / `StoryWatch.kt` | อ่านกราฟ H1 เป็นภาษาคน: ไฟ 3 สี + รูป + สถิติอดีต + เฉลยใน 4 ชม. พร้อมคะแนนสะสม (`/story`, `/story_demo`, `/story_on`, `/story_off`) — ให้ข้อมูลอย่างเดียว ไม่สั่งเทรด |
 | `RealGold.kt` | ข้อมูล XAU/USD จริงจาก Twelve Data สำหรับห้องวิจัย (ทางเลือก) |
 | `AiBrain.kt` | ถาม Claude API (ต้องใส่ key เอง) |
 
@@ -34,7 +35,7 @@ Releases → latest → GoldAutoTrader.apk (GitHub Actions สร้างให
 - ยังไม่มีผลเทรดจริงที่พิสูจน์ว่ากลยุทธ์ทำกำไรได้
 
 ## ทดสอบ
-ตรรกะล้วนมีชุดทดสอบ JVM 126 ข้อใน `tests/`:
+ตรรกะล้วนมีชุดทดสอบ JVM 153 ข้อใน `tests/`:
 ```
-kotlinc tests/TestCandle.kt tests/QuantTest.kt app/src/main/java/com/goldbot/{Quant,Brain,Plan}.kt -include-runtime -d qt.jar && java -cp qt.jar com.goldbot.QuantTestKt
+kotlinc tests/TestCandle.kt tests/QuantTest.kt app/src/main/java/com/goldbot/{Quant,Brain,Plan,Story}.kt -include-runtime -d qt.jar && java -cp qt.jar com.goldbot.QuantTestKt
 ```
