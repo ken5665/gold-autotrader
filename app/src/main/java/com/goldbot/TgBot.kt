@@ -78,6 +78,12 @@ object TgBot {
     fun poll(ctx: Context) {
         if (!ready(ctx)) return
         val p = prefs(ctx)
+        // the list Telegram shows after typing "/", registered again whenever it changes
+        val menu = (token(ctx) + Help.menuJson()).hashCode()
+        if (p.getInt("menu_set", 0) != menu && System.currentTimeMillis() - p.getLong("menu_try", 0) > 3600_000L) {
+            p.edit().putLong("menu_try", System.currentTimeMillis()).apply()
+            try { if (call(token(ctx), "setMyCommands", "commands=" + enc(Help.menuJson())).optBoolean("ok")) p.edit().putInt("menu_set", menu).apply() } catch (_: Exception) {}
+        }
         val off = p.getLong("bot_offset", 0)
         val res = try { call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\"]")) }
             catch (e: Exception) { p.edit().putString("poll_err", e.javaClass.simpleName).apply(); return }
@@ -171,7 +177,7 @@ object TgBot {
             "/strict_on" -> { Manager.strictOn(ctx); "🛡️ เปิดโหมดคุมเข้มแล้ว (มีผลทันที)" }
             "/brief" -> SignalService.morningBrief(ctx, true)
             "/news" -> SignalService.newsText(ctx)
-            "/help" -> "คำสั่ง: /zones กรอบดีมาน-ซัพพลาย+เงื่อนไขที่รอ · /story อ่านกราฟ+สถิติ+คะแนน · /story_demo ตัวอย่างพร้อมรูป · /status สถานะ · /pnl ผลงาน · /plan แผน+แนวสภาพคล่อง · /price 3650.50 ปรับราคาให้ตรง MT5 · /brief ข้อความเช้า · /take N เข้าออเดอร์ที่บอทส่งให้ดู · /target 20 ตั้งเป้ากำไรต่อวัน · /calc 0.02 500 คิดเงินจากจุด · /news วิเคราะห์ข่าว · /ask คำถาม = คุยกับสมองผู้เชี่ยวชาญ (หรือกด Reply ข้อความบอท) · /ai_reset ล้างความจำ · /positions ไม้+ยอดจริงจาก MT5 · /closeall ปิดไม้ทองทั้งหมด · /journal สมุดเทรด · /mt5 ทดสอบอ่าน MT5 · /strict โหมดคุมเข้ม · /newsbot บอทเทรดข่าว · /newsbt ทดสอบเทรดข่าวย้อนหลัง · /lab ผลห้องวิจัยกลางคืน · /lab_now รันทันที · /sweeptest เทียบ Sweep กับ Sweep+MSS+FVG · /realdata แหล่งข้อมูลวิจัย · /zones ดีมาน/ซัพพลายทุก TF · /odds buy 3650 3640 3670 ไทม์แมชชีนจำลองโอกาสชน TP/SL · /labhistory ประวัติการทดลอง · /zones_on · /zones_off · /stop หยุดกดเทรด · /start เปิดกดเทรด"
+            "/help" -> Help.text()
             else -> null
         }
     }

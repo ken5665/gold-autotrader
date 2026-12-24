@@ -522,6 +522,18 @@ fun main() {
         println(t)
     }
 
+    // 16) help: names Telegram accepts, no duplicates, and the same commands TgBot really handles
+    run {
+        val names = Help.ALL.map { it.name }
+        check("help: valid unique names", names.toSet().size == names.size && names.all { Regex("[a-z0-9_]{1,32}").matches(it) } && names.size <= 100 && Help.ALL.all { it.what.length in 1..200 })
+        val src = java.io.File("app/src/main/java/com/goldbot/TgBot.kt")
+        if (src.exists()) {
+            val handled = Regex("\"/([a-z0-9_]+)\"").findAll(src.readText()).map { it.groupValues[1] }.toSet() - setOf("ai", "pos", "zone", "tm", "lab_history")
+            check("help: covers every command", handled == names.toSet(), "missing ${handled - names.toSet()} extra ${names.toSet() - handled}")
+        }
+        println(Help.text())
+    }
+
     println(if (failures == 0) "ALL PASSED" else "$failures FAILED")
     if (failures > 0) kotlin.system.exitProcess(1)
 }
