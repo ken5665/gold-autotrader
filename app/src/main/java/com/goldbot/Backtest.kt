@@ -18,7 +18,7 @@ object Backtest {
         if (cs.size < 600) return "ข้อมูลไม่พอ (${cs.size} แท่ง)"
         val span = cs.last().t - cs.first().t
         progress("กำลังจำลองการเทรด…")
-        val base = st.cfg().copy(news = emptyList(), compound = false, disabled = emptySet())   // judge every module
+        val base = st.cfg().copy(news = emptyList(), compound = false, disabled = emptySet(), adaptOn = false)   // judge every module over the whole history
         val r = Brain(base).run(cs, c1, c2, eur)
         progress("Stress test (ค่าใช้จ่าย ×2)…")
         val r2 = Brain(base.copy(cost = base.cost * 2)).run(cs, c1, c2, eur)

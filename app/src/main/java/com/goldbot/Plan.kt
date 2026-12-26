@@ -879,8 +879,15 @@ object Lab {
 
     private fun stat(r: BrainResult) = LabStat(r.trades, r.wins, r.totalR)
 
+    /**
+     * Live, the brain only sees about 1,000 candles, so a module paused for losing comes back within days. On a long
+     * history it would stay paused for good and the test would end after a few dozen trades.
+     */
+    fun research(c: BrainCfg) = c.copy(adaptOn = false)
+
     /** Out-of-sample stats of one setting over all folds. */
     fun walkForward(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, cfg: BrainCfg): LabStat {
+        @Suppress("NAME_SHADOWING") val cfg = research(cfg)
         var total = LabStat(0, 0, 0.0)
         for (f in FOLDS) {
             val a = (cs.size * f).toInt(); val b = minOf(cs.size, (cs.size * (f + 0.15)).toInt())
@@ -898,6 +905,7 @@ object Lab {
 
     /** Stats of [cfg] on the final holdout only (run to the end − run to the holdout start; the brain is causal). */
     fun holdout(cs: List<Candle>, c1: List<Candle>, c2: List<Candle>, eur: List<Candle>?, cfg: BrainCfg): LabStat {
+        @Suppress("NAME_SHADOWING") val cfg = research(cfg)
         val a = (cs.size * HOLDOUT).toInt()
         val seen = stat(Brain(cfg).run(cs.subList(0, a), c1, c2, eur)); val all = stat(Brain(cfg).run(cs, c1, c2, eur))
         return LabStat(all.trades - seen.trades, all.wins - seen.wins, all.r - seen.r)
@@ -926,7 +934,7 @@ object Lab {
             val cand = candidates(base, extra).first { it.name == best.name }.apply(base)
             val h = holdout(cs, c1, c2, eur, cand)
             if (h.r < baseHold.r || (h.trades >= 5 && h.r <= 0)) { reason = "ผ่านรอบคัดเลือก แต่แย่ลงบนข้อมูลสำรองช่วงท้ายที่ไม่ได้ใช้คัด (%+.1fR เทียบค่าเดิม %+.1fR) — คงค่าเดิม".format(h.r, baseHold.r); continue }
-            val stress = Brain(cand.copy(cost = cand.cost * 2)).run(cs, c1, c2, eur)
+            val stress = Brain(research(cand).copy(cost = cand.cost * 2)).run(cs, c1, c2, eur)
             if (stress.totalR > 0) return Verdict(b, tested, best, "ชนะค่าเดิมบนข้อมูลที่ไม่เคยเห็น ยืนยันซ้ำบนข้อมูลสำรองช่วงท้าย (%+.1fR) และยังกำไรเมื่อคิดค่าใช้จ่าย ×2".format(h.r))
             reason = "ค่าที่ดีกว่าขาดทุนเมื่อคิดค่าใช้จ่าย ×2 — คงค่าเดิม"
         }
@@ -938,7 +946,7 @@ object Lab {
         fun line(name: String, cfg: BrainCfg): String {
             val w = walkForward(cs.subList(0, (cs.size * HOLDOUT).toInt()), c1, c2, eur, cfg)
             val h = holdout(cs, c1, c2, eur, cfg)
-            val sw = trades(Brain(cfg).run(cs, c1, c2, eur)).filter { it.module == "SWEEP" }
+            val sw = trades(Brain(research(cfg)).run(cs, c1, c2, eur)).filter { it.module == "SWEEP" }
             fun pct(win: Int, n: Int) = if (n > 0) win * 100.0 / n else 0.0
             return "\n$name\n" +
                 "• ทั้งระบบ (ทดสอบนอกตัวอย่าง): %d ไม้ · ชนะ %.0f%% · รวม %+.1fR\n".format(w.trades, pct(w.wins, w.trades), w.r) +

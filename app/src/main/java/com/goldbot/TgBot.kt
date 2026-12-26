@@ -165,9 +165,9 @@ object TgBot {
                 AutoTrader.resumeAfterHalt(ctx)?.let { return it }
                 val g = AutoTrader.gate(ctx)
                 if (g != null) "🔒 ยังเปิดเงินจริงไม่ได้: $g"
-                else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)" }
+                else { AutoTrader.setEnabled(ctx, true); "▶️ เปิดการกดเทรดอัตโนมัติแล้ว (ถ้าเคยโดนเบรกฉุกเฉิน จะเริ่มที่ครึ่งขนาด)\n" + TESTED_BOT }
             }
-            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + offsetText(ctx) + "\n" + RealGold.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
+            "/status" -> "📊 สถานะ\n" + Manager.status(ctx) + "\n" + TESTED_BOT + "\n" + offsetText(ctx) + "\n" + RealGold.status(ctx) + "\n" + st.status + "\nกดเทรดอัตโนมัติ: " + (if (AutoTrader.enabled(ctx)) "เปิด" else "ปิด") +
                 " · แหล่ง: " + AutoTrader.source(ctx) + "\nพอร์ต ~$" + "%.2f".format(st.balance) + "\n\n" + st.dash
             "/pnl" -> "💰 ผลงาน\n" + Forward.summary(ctx, "ULTRA").replace("ทดสอบเดินหน้า", "สมอง ULTRA") +
                 "\n" + Forward.summary(ctx, "TG").replace("ทดสอบเดินหน้า", "สัญญาณกลุ่ม") + "\n\n" + TgEngine.stats(ctx)
@@ -242,6 +242,8 @@ object TgBot {
     } catch (e: Exception) {
         "ส่งไม่ได้: ${e.javaClass.simpleName}"
     }
+
+    private const val TESTED_BOT = "⚠️ ทดสอบย้อนหลังทองจริง 2012–2022: กลยุทธ์พื้นฐานของบอทขาดทุนเฉลี่ย 0.14R (M15) / 0.06R (H1) ต่อไม้ — ใช้บัญชีเดโมเท่านั้น"
 
     private fun offsetText(ctx: Context): String = "ส่วนต่างราคาโบรก−ข้อมูลบอท: %+.2f".format(ctx.getSharedPreferences("goldbot", Context.MODE_PRIVATE).getFloat("broker_off", 0f))
 

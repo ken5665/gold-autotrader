@@ -430,6 +430,10 @@ fun main() {
         val n0 = Brain(base).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
         val nf = Brain(base.copy(fvgConfirm = true)).run(upTrend, resample(upTrend, 4), resample(upTrend, 16)).events.count { it.kind == "ENTRY" }
         check("fvg filter: never more entries", nf <= n0, "$n0 → $nf")
+        val on = base.copy(adaptOn = true, adaptMin = 1)
+        val wOn = Lab.walkForward(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, on)
+        val wOff = Lab.walkForward(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, on.copy(adaptOn = false))
+        check("lab: a paused module does not silence long research runs", wOn == wOff, "$wOn / $wOff")
         val cmp = Lab.compareSweep(upTrend, resample(upTrend, 4), resample(upTrend, 16), null, base)
         println(cmp)
         check("sweep compare: reports both versions", cmp.contains("ของเดิม") && cmp.contains("Sweep+MSS+FVG"))
