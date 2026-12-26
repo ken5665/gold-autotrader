@@ -41,3 +41,10 @@ Releases → latest → GoldAutoTrader.apk (GitHub Actions สร้างให
 ```
 kotlinc tests/TestCandle.kt tests/QuantTest.kt app/src/main/java/com/goldbot/{Quant,Brain,Plan,Story,ZonePlan,Help}.kt -include-runtime -d qt.jar && java -cp qt.jar com.goldbot.QuantTestKt
 ```
+
+## แอปบนคอมและอินดิเคเตอร์
+- `desktop/` — "โซนทอง" บน Windows: อ่านราคาจาก MT5 (อ่านอย่างเดียว) ดับเบิลคลิก `start.bat`
+- `tradingview/gold_zones.pine` — กรอบดีมาน/ซัพพลายกฎเดียวกับ `/zones`
+
+## ผลทดสอบกับทองจริง M15/H1 ปี 2012–2022 (หักค่าใช้จ่าย $0.30)
+กลยุทธ์อัตโนมัติค่าพื้นฐานขาดทุน: M15 −0.14R/ไม้ (1,957 ไม้), H1 −0.06R/ไม้ (496 ไม้) ยังไม่ควรใช้กับเงินจริง

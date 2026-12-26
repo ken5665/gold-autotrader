@@ -1,0 +1,134 @@
+//@version=6
+// โซนทอง — กรอบดีมาน/ซัพพลายกฎเดียวกับ /zones ในแอพ (ZoneScan + ZonePlans) · ใช้ช่วยอ่านกราฟ ไม่ใช่สัญญาณเทรด
+indicator("โซนทอง", overlay = true, max_boxes_count = 10, max_labels_count = 200)
+
+showTxt = input.bool(true, "แสดงกล่องสรุป")
+LIFE = 400
+tr = ta.tr(true)
+av = ta.sma(tr, 14)
+
+type Zone
+    bool demand
+    float lo
+    float hi
+    float strength
+    int born
+
+var zs = array.new<Zone>()
+var int nextFree = 0
+
+// โซนเสียเมื่อแท่งปิดเลยอีกฝั่ง 0.1 ATR และหมดอายุตามจำนวนแท่ง
+if barstate.isconfirmed and zs.size() > 0
+    for k = zs.size() - 1 to 0
+        z = zs.get(k)
+        if (z.demand ? close < z.lo - 0.1 * av[1] : close > z.hi + 0.1 * av[1]) or bar_index - z.born > LIFE
+            zs.remove(k)
+
+// แท่งวิ่งแรง = แท่งเมื่อ 3 แท่งก่อน แล้วราคาไปต่อ ≥ 2 ATR ภายใน 3 แท่ง
+a = av[4]
+move = close[1] - open[3]
+body = math.abs(close[3] - open[3])
+if barstate.isconfirmed and bar_index >= 19 and bar_index - 3 >= nextFree and math.abs(move) >= 2.0 * a and body >= 0.8 * a and math.sign(close[3] - open[3]) == math.sign(move)
+    up = move > 0
+    float lo = na
+    float hi = na
+    n = 0
+    for j = 4 to 6
+        if math.abs(close[j] - open[j]) > 0.6 * a
+            break
+        n += 1
+        l_ = up ? low[j] : math.min(open[j], close[j])
+        h_ = up ? math.max(open[j], close[j]) : high[j]
+        lo := na(lo) ? l_ : math.min(lo, l_)
+        hi := na(hi) ? h_ : math.max(hi, h_)
+    if n == 0
+        lo := up ? low[4] : math.min(open[4], close[4])
+        hi := up ? math.max(open[4], close[4]) : high[4]
+    if hi - lo < 0.2 * a
+        if up
+            hi := lo + 0.2 * a
+        else
+            lo := hi - 0.2 * a
+    if hi - lo > 1.5 * a
+        if up
+            hi := lo + 1.5 * a
+        else
+            lo := hi - 1.5 * a
+    zs.push(Zone.new(up, lo, hi, math.abs(move) / a, bar_index))
+    nextFree := bar_index
+
+// โซนที่ซ้อนกันเก็บอันที่แรงกว่า แล้วเลือกที่ใกล้ราคาสุดฝั่งละอัน (ไม่เกิน 12 ATR)
+Zone dem = na
+Zone sup = na
+if barstate.isconfirmed and zs.size() > 0
+    kept = array.new<Zone>()
+    used = array.new_bool(zs.size(), false)
+    for r = 0 to zs.size() - 1
+        int best = -1
+        for k = 0 to zs.size() - 1
+            if not used.get(k) and (best < 0 or zs.get(k).strength > zs.get(best).strength)
+                best := k
+        used.set(best, true)
+        z = zs.get(best)
+        bool clash = false
+        if kept.size() > 0
+            for q in kept
+                if q.demand == z.demand and q.lo <= z.hi and z.lo <= q.hi
+                    clash := true
+        if not clash
+            kept.push(z)
+    for z in kept
+        if z.demand and z.lo <= close and close - z.hi <= 12 * av
+            if na(dem) or z.hi > dem.hi
+                dem := z
+        if not z.demand and z.hi >= close and z.lo - close <= 12 * av
+            if na(sup) or z.lo < sup.lo
+                sup := z
+
+// แท่งยืนยัน: แตะกรอบในแท่งนี้หรือแท่งก่อน แล้วปิดกลับออกมาเลยแท่งก่อน
+demReady = not na(dem) and math.min(low, low[1]) <= dem.hi and close > dem.hi and close > open and close > high[1]
+supReady = not na(sup) and math.max(high, high[1]) >= sup.lo and close < sup.lo and close < open and close < low[1]
+
+plot(na(dem) ? na : dem.lo, "demLo", display = display.data_window)
+plot(na(dem) ? na : dem.hi, "demHi", display = display.data_window)
+plot(na(sup) ? na : sup.lo, "supLo", display = display.data_window)
+plot(na(sup) ? na : sup.hi, "supHi", display = display.data_window)
+plot(demReady ? 1 : 0, "demReady", display = display.data_window)
+plot(supReady ? 1 : 0, "supReady", display = display.data_window)
+plotshape(demReady, "ยืนยันขึ้น", shape.triangleup, location.belowbar, color.green, size = size.tiny)
+plotshape(supReady, "ยืนยันลง", shape.triangledown, location.abovebar, color.red, size = size.tiny)
+
+f(float v) => str.tostring(v, format.mintick)
+var box bd = na
+var box bs = na
+var float dLo = na
+var float dHi = na
+var float sLo = na
+var float sHi = na
+var int dRd = 0
+var int sRd = 0
+if barstate.isconfirmed
+    dLo := na(dem) ? na : dem.lo
+    dHi := na(dem) ? na : dem.hi
+    sLo := na(sup) ? na : sup.lo
+    sHi := na(sup) ? na : sup.hi
+    dRd := demReady ? 1 : 0
+    sRd := supReady ? 1 : 0
+
+var table t = table.new(position.top_right, 1, 3, bgcolor = color.new(color.black, 20))
+if barstate.islast
+    box.delete(bd)
+    box.delete(bs)
+    if not na(dLo)
+        bd := box.new(bar_index - 30, dHi, bar_index + 10, dLo, border_color = color.green, bgcolor = color.new(color.green, 80))
+    if not na(sLo)
+        bs := box.new(bar_index - 30, sHi, bar_index + 10, sLo, border_color = color.red, bgcolor = color.new(color.red, 80))
+    if showTxt
+        s = na(sLo) ? "ซัพพลาย: ไม่มีใกล้ราคา" : "ซัพพลาย " + f(sLo) + " – " + f(sHi) + (sRd == 1 ? "  ✅ ยืนยันแล้ว" : "  รอปิดแดงใต้ " + f(sLo))
+        d = na(dLo) ? "ดีมาน: ไม่มีใกล้ราคา" : "ดีมาน " + f(dLo) + " – " + f(dHi) + (dRd == 1 ? "  ✅ ยืนยันแล้ว" : "  รอปิดเขียวเหนือ " + f(dHi))
+        table.cell(t, 0, 0, s, text_color = color.rgb(255, 130, 120))
+        table.cell(t, 0, 1, d, text_color = color.rgb(90, 220, 150))
+        table.cell(t, 0, 2, "ยังไม่พบว่ากฎนี้ทำกำไรได้จริง ใช้ช่วยอ่านกราฟเท่านั้น", text_color = color.silver, text_size = size.small)
+
+alertcondition(demReady, "ยืนยันที่ดีมาน", "ทอง: แท่งยืนยันขึ้นที่ดีมาน (ข้อมูล ไม่ใช่คำสั่งเทรด)")
+alertcondition(supReady, "ยืนยันที่ซัพพลาย", "ทอง: แท่งยืนยันลงที่ซัพพลาย (ข้อมูล ไม่ใช่คำสั่งเทรด)")

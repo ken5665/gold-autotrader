@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="th"><head><meta charset="utf-8">
+<title>โซนทอง</title>
+<meta name="claude:search" content="แอพหาโซนดีมาน/ซัพพลายและ Order Block ของทอง XAUUSD จากไฟล์แท่งเทียนที่ export จาก MT5 เปิดไฟล์แล้วดูโซนบนกราฟ M15 H1 H4 D1 จุดเข้า จุดตัดขาดทุน เป้า และผลทดสอบย้อนหลังเทียบกับการเข้าแบบสุ่ม พื้นขาว แถบเขียวและส้มแดง">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#07130d);--ink:light-dark(#0b0b10,#eef7f1);--soft:light-dark(#55605a,#a3b5aa);--line:light-dark(#d9e2dc,#24382d);--mist:light-dark(#eafaf2,#0e2419);--buy:light-dark(#00804c,#2fd08a);--sell:light-dark(#c9341f,#ff7d66);--band:light-dark(#00a862,#00713f);--onband:light-dark(#07130d,#fff);--warm:light-dark(#ffe3dc,#3d1a13)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Anuphan,"Noto Sans Thai",Thonburi,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+.band{padding:28px max(16px,calc((100vw - 1180px)/2))}
+h1,h2,p{margin:0}h1{font-size:34px;line-height:1.15;font-weight:600}h2{font-size:26px;line-height:1.25;font-weight:600}
+button,.file{font:inherit;font-weight:500;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.file,.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:disabled{opacity:.4;cursor:not-allowed}
+:focus-visible,.file:focus-within{outline:3px solid var(--band);outline-offset:2px}
+.soft{color:var(--soft);font-size:15px}.buy{color:var(--buy)}.sell{color:var(--sell)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:right;padding:9px 6px;border-bottom:1px solid var(--line);white-space:nowrap}th{font-weight:500;color:var(--soft)}th:first-child,td:first-child{text-align:left}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+header{display:grid;gap:14px;padding-block:18px 12px!important}header>.row{justify-content:space-between}
+.file input{position:absolute;width:1px;height:1px;opacity:0}
+#live b{font-size:30px;font-weight:600;line-height:1.1}#live[hidden]{display:none}#msg{padding:10px 14px;background:var(--mist);border-radius:8px;font-size:15px}#msg.err{background:var(--warm)}
+#tfs{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}#tfs button{border:0;border-radius:0;padding:0 15px}#tfs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#cv{display:block;width:100%;height:min(56vh,480px);touch-action:pan-y;cursor:grab}
+#tools{padding-block:8px 0;justify-content:space-between}#read{min-height:24px}
+</style>
+<header class="band">
+  <div class="row"><h1>โซนทอง</h1><label class="file">เปิดไฟล์จาก MT5<input id="file" type="file" accept=".csv,.txt,.tsv,text/*"></label></div>
+  <div id="live" class="row" hidden><b id="lp"></b><span id="lq" class="soft"></span><button id="lspread"></button><select id="sym" aria-label="สัญลักษณ์ใน MT5"></select><button id="bell" aria-pressed="false">เปิดเสียงเตือน</button></div>
+  <p id="msg" role="status">กำลังคำนวณ…</p>
+  <div class="row"><div id="tfs" role="group" aria-label="ไทม์เฟรม"></div><span id="last" class="soft"></span></div>
+</header>
+<canvas id="cv" tabindex="0" aria-label="กราฟแท่งเทียนพร้อมโซน Order Block ลากเพื่อเลื่อน"></canvas>
+<div id="tools" class="band row" style="padding-bottom:0"><span id="read" class="soft"></span><span class="row"><button id="out" aria-label="ย่อกราฟ">−</button><button id="in" aria-label="ขยายกราฟ">+</button><button id="now">ล่าสุด</button></span></div>
+
+<style>
+#zones{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:0 32px;margin-top:14px}
+.z{border-top:2px solid var(--ink);padding:14px 0 20px;display:grid;gap:8px}
+.z b{font-size:24px;font-weight:600;line-height:1.2}.z dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:0;gap:8px}.z dt{font-size:14px;color:var(--soft)}.z dd{margin:0;font-weight:500}
+.z .row{justify-content:space-between}
+</style>
+<section class="band"><h2>โซนที่ต้องเฝ้า</h2><p id="zsum" class="soft"></p><div id="zones"></div></section>
+
+<style>
+#ver{background:var(--mist)}#ver.pass{background:var(--band);color:var(--onband)}#ver.fail{background:var(--warm)}
+#ver .soft{color:inherit}#checks{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 32px}
+#checks li{display:grid;grid-template-columns:64px 1fr auto;gap:10px;padding:10px 0;border-top:1px solid currentColor}#checks b{font-weight:600}
+#figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:18px;margin:16px 0 26px}#figs b{display:block;font-size:32px;font-weight:600;line-height:1.1}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:28px 40px}.two svg{display:block;width:100%;height:220px}h3{font-size:18px;font-weight:600;margin:0}
+</style>
+<section id="ver" class="band"><h2 id="vt"></h2><p id="vd"></p><ul id="checks"></ul></section>
+<section class="band"><h2>ผลทดสอบย้อนหลัง</h2><div id="figs"></div>
+  <div class="two"><div><h3>โซนเทียบกับการเข้าสุ่ม</h3><p class="soft">กำไรเฉลี่ยต่อไม้ (R) ของการเข้าสุ่ม 300 รอบ</p><svg id="hist" role="img" aria-label="การกระจายผลการเข้าสุ่มเทียบกับโซน"></svg></div>
+  <div><h3>กำไรสะสม (R)</h3><p class="soft">เรียงตามเวลา หักสเปรดแล้ว 1R คือเงินที่เสียเมื่อโดน stop</p><svg id="eq" role="img" aria-label="กำไรสะสมเป็น R"></svg></div></div>
+  <div class="two" style="margin-top:30px"><div><h3>แต่ละไทม์เฟรม</h3><table><thead><tr><th>TF</th><th>ไม้</th><th>ถึงเป้า</th><th>R/ไม้</th><th>ผล</th></tr></thead><tbody id="cmp"></tbody></table></div>
+  <div><h3>8 ไม้ล่าสุด</h3><p class="soft">แตะเวลาเพื่อไปดูบนกราฟ</p><table><thead><tr><th>เวลาเข้า</th><th>ฝั่ง</th><th>ราคา</th><th>ผล</th></tr></thead><tbody id="tr"></tbody></table></div></div>
+</section>
+
+<style>
+#set{border-block:1px solid var(--line)}#form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:16px;margin:16px 0}
+#form label{display:grid;gap:4px;font-weight:500}#form small{font-weight:400;color:var(--soft);font-size:14px;line-height:1.4}
+select{font:inherit;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);max-width:100%}#form select{width:100%;border-color:var(--soft)}
+input[type=number]{font:inherit;width:100%;min-height:44px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);color:var(--ink)}
+#how ol{padding-left:22px;max-width:68ch}#how li{margin:8px 0}#how p{max-width:68ch}
+</style>
+<section id="set" class="band"><h2>ตั้งค่ากฎ</h2><p class="soft">อย่าปรับจนกว่าจะผ่าน เพราะจะได้ค่าที่เข้ากับอดีตเท่านั้น ให้ตั้งตามเหตุผลแล้วดูผลครั้งเดียว</p>
+  <div id="form"></div><button id="reset">คืนค่าเดิม</button></section>
+<section id="how" class="band"><div id="exp"><h2>วิธีเอาข้อมูลออกจาก MT5</h2>
+  <ol><li>เปิด MT5 บนคอม (มือถือ export ไม่ได้) แล้วกด Ctrl+U</li><li>เลือก XAUUSD แล้วไปที่แท็บ Bars</li><li>เลือก M15 กำหนดช่วง 2–3 ปี แล้วกด Request</li><li>กด Export Bars บันทึกเป็น .csv แล้วเปิดในแอพนี้</li></ol></div>
+  <h2 style="margin-top:28px">แอพนับโซนอย่างไร</h2>
+  <h3 style="margin-top:12px">ดีมาน/ซัพพลาย กฎเดียวกับ /zones ในแอพมือถือ</h3>
+  <ol><li>หาแท่งฐานเล็ก ๆ ก่อนราคาวิ่งแรง 2 ATR ขึ้นไปใน 3 แท่ง ฐานนั้นคือโซน</li><li>รอราคากลับมาแตะ แล้วรอแท่งปิดกลับออกจากโซนและเลยแท่งก่อน จึงนับเข้าที่ราคาเปิดแท่งถัดไป</li><li>โซนเสียเมื่อแท่งปิดเลยอีกฝั่งไป 0.1 ATR วาง stop ที่ 0.2 ATR</li></ol>
+  <h3 style="margin-top:12px">Order Block</h3>
+  <ol><li>ราคาปิดทะลุจุดสูงสุดหรือต่ำสุดของช่วงก่อนหน้าด้วยแรงมากพอ แท่งสีตรงข้ามแท่งสุดท้ายก่อนวิ่งคือโซน</li><li>นับเข้าเมื่อราคากลับมาแตะขอบครั้งแรก วาง stop เลยโซนไป 0.1 ATR</li></ol>
+  <p>ทั้งสองแบบหมดอายุหลัง 500 แท่ง ถ้าแท่งเดียวโดนทั้ง stop และเป้า นับว่าแพ้</p>
+  <h2 style="margin-top:28px">ผลกับทองจริงปี 2012–2022</h2>
+  <p>ทดสอบกฎชุดนี้กับแท่ง M15 จริง 230,400 แท่ง สเปรด $0.30 เป้า 2R ไม่มีไทม์เฟรมไหนผ่านครบ 4 ข้อ ดีที่สุดคือดีมาน/ซัพพลาย H1 ได้ +0.04R ต่อไม้จาก 895 ไม้ ซึ่งยังแยกจากความบังเอิญไม่ได้ ส่วน Order Block H1 ได้ −0.12R ใกล้เคียงกับการเข้าสุ่ม</p>
+  <p class="soft"><span id="foot">ไฟล์ของคุณอยู่ในเบราว์เซอร์นี้เท่านั้น ราคาไม่อัปเดตเอง</span> ผลย้อนหลังไม่รับประกันอนาคต แอพนี้ใช้เพื่อศึกษา ไม่ใช่คำแนะนำการลงทุน</p>
+</section>
+<script src="engine.js"></script>
+<script>
+{
+const $ = i => document.getElementById(i), sg = OB.sg, ns = 'http://www.w3.org/2000/svg';
+const TF = [[15, 'M15'], [60, 'H1'], [240, 'H4'], [1440, 'D1']];
+const F = [
+  ['rr', 'เป้ากำไร (เท่าของความเสี่ยง)', 'เช่น 2 = เสี่ยง 1 เพื่อได้ 2', 0.5, 10, 0.1],
+  ['spread', 'สเปรด (ดอลลาร์)', 'ดูจากโบรกของคุณ เช่น 0.30', 0, 10, 0.01],
+  ['disp', 'แรงวิ่งขั้นต่ำ (เท่าของ ATR)', 'ยิ่งมาก โซนยิ่งน้อยแต่แรงกว่า', 0.5, 6, 0.1],
+  ['swing', 'จำนวนแท่งที่ต้องทะลุ', 'จุดสูง/ต่ำสุดย้อนหลังกี่แท่ง', 5, 100, 1]];
+let S = {}; try { S = JSON.parse(localStorage.getItem('ob-set')) || {}; } catch {}
+const opt = () => Object.fromEntries(F.map(([k, , , lo, hi]) => { const v = S[k]; return [k, typeof v === 'number' && v >= lo && v <= hi ? v : OB.DEF[k]]; }).concat([['rule', S.rule === 'ob' ? 'ob' : 'sd']]));
+let live = false, base, sample, all = {}, tf = 60, R, view = { end: 0, n: 90 }, cross = -1, focus = null;
+const px = v => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const p2 = x => String(x).padStart(2, '0');
+const dt = (t, full) => { const d = new Date(t), a = `${d.getUTCDate()}/${d.getUTCMonth() + 1}/${p2(d.getUTCFullYear() % 100)}`; return tf === 1440 && !full ? a : `${a} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
+const col = v => { const e = document.createElement('i'); e.style.color = `var(${v})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+const say = (t, err) => { $('msg').textContent = t; $('msg').className = err ? 'err' : ''; };
+
+// เก็บไฟล์ล่าสุดไว้ในเบราว์เซอร์นี้ เปิดใหม่ไม่ต้องเลือกไฟล์ซ้ำ
+const idb = (mode, fn) => new Promise(ok => { try { const q = indexedDB.open('ob', 1); q.onupgradeneeded = () => q.result.createObjectStore('f'); q.onerror = () => ok(null); q.onsuccess = () => { try { const r = fn(q.result.transaction('f', mode).objectStore('f')); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); } catch { ok(null); } }; } catch { ok(null); } });
+
+function compute() {
+  const bm = OB.baseMinutes(base), prev = all, key = JSON.stringify(opt()) + base[0].t; all = {};
+  for (const [m] of TF) if (m >= bm && m % bm === 0) {
+    const b = OB.resample(base, m); if (b.length < 60) continue;
+    const r = OB.analyse(b, opt()); const old = prev[m]; r.rand = old && old.key === key && old.stats.n === r.stats.n ? old.rand : OB.random(r); r.key = key; r.v = OB.verdict(r, r.rand); all[m] = r;
+  }
+  const have = Object.keys(all).map(Number);
+  if (!have.length) return false;
+  if (!all[tf]) tf = have.includes(60) ? 60 : have[0];
+  return true;
+}
+function pick(m) { tf = m; R = all[m]; focus = null; cross = -1; view.end = R.b.length + 6; render(); }
+
+const sd = () => R.P.rule === 'sd';
+const ST = { wait: 'ราคายังมาไม่ถึงกรอบ', in: 'ราคาอยู่ในกรอบ รอแท่งยืนยัน', ready: 'แท่งยืนยันมาแล้ว' };
+function state(z, r = R) { const c = r.closed - 1, x = r.b[c], p = r.b[r.b.length - 1].c; return z.ready === c ? 'ready' : (x.l <= z.top && x.h >= z.bot && c > z.at) || (p <= z.top && p >= z.bot) ? 'in' : 'wait'; }
+let zhtml = '';
+function zones() {
+  const last = R.b[R.b.length - 1], P = R.P, A = R.A[R.A.length - 1], n = TF.find(x => x[0] === tf)[1];
+  const list = R.zones.filter(z => z.state === 'fresh' || sd() && z.state === 'touched').map(z => ({ z, d: Math.max(0, z.dir > 0 ? last.c - z.top : z.bot - last.c) })).filter(q => !sd() || q.d <= 12 * A).sort((a, b) => a.d - b.d);
+  $('zsum').textContent = list.length ? `${sd() ? 'โซนที่ยังใช้ได้ใกล้ราคา' : 'โซนที่ยังไม่เคยถูกแตะ'} ${list.length} โซน เรียงจากใกล้ที่สุด` : 'ตอนนี้ไม่มีโซนให้รอในไทม์เฟรมนี้ ลองดูไทม์เฟรมอื่น';
+  const html = list.slice(0, 6).map(({ z, d }) => {
+    const buy = z.dir > 0, e = buy ? z.top : z.bot, risk = Math.abs(e - z.stop), h = OB.stat(R.trades.filter(t => t.dir === z.dir && t.trend === z.trend)), s = sd() && state(z), kill = buy ? z.bot - .1 * A : z.top + .1 * A;
+    return `<article class="z"><span class="row"><strong class="${buy ? 'buy' : 'sell'}">${buy ? 'ดีมาน · ฝั่งซื้อ' : 'ซัพพลาย · ฝั่งขาย'}</strong><span class="soft">ห่าง $${px(d)} (${(d / A).toFixed(1)} ATR)</span></span>
+<b>${px(z.bot)} – ${px(z.top)}</b>` + (s ? `<p><strong>${ST[s]}</strong>${z.state === 'fresh' ? ' · โซนสด' : ''}</p><p class="soft">${s === 'ready' ? 'ครบเงื่อนไขกราฟแล้ว เช็กข่าวและเทรนด์ก่อนเสมอ' : `${s === 'wait' ? `รอราคา${buy ? 'ลง' : 'ขึ้น'}มาแตะ ${px(e)} แล้ว` : 'รอ'}ให้ ${n} ปิด${buy ? 'เขียวเหนือ' : 'แดงใต้'} ${px(e)} และเลย${buy ? 'ไฮ' : 'โลว์'}แท่งก่อน`}</p><dl><div><dt>Stop หลังกรอบ</dt><dd>${px(z.stop)}</dd></div><div><dt>กรอบเสียเมื่อปิด${buy ? 'ใต้' : 'เหนือ'}</dt><dd>${px(kill)}</dd></div></dl>`
+      : `<dl><div><dt>เข้า</dt><dd>${px(e)}</dd></div><div><dt>Stop</dt><dd>${px(z.stop)}</dd></div><div><dt>เป้า ${P.rr}R</dt><dd>${px(e + z.dir * risk * P.rr)}</dd></div></dl><p class="soft">รอราคา${buy ? 'ย่อลง' : 'เด้งขึ้น'}มาแตะ ${px(e)} ครั้งแรก ยกเลิกถ้าแท่งปิด${buy ? 'ต่ำกว่า ' + px(z.bot) : 'สูงกว่า ' + px(z.top)}</p>`)
+      + `<p class="soft">แบบเดียวกัน (${buy ? 'ซื้อ' : 'ขาย'} ${z.trend ? 'ตาม' : 'สวน'}เทรนด์ EMA200) เคยเข้า ${h.n} ครั้ง ${h.n ? `ถึงเป้าก่อน ${Math.round(h.win * 100)}% เฉลี่ย ${sg(h.avg)}R` : ''}${h.n < 30 ? ' ตัวอย่างน้อย ยังเชื่อไม่ได้' : ''}</p>
+<button data-z="${R.zones.indexOf(z)}">ดูบนกราฟ</button></article>`; }).join('');
+  if (html !== zhtml) $('zones').innerHTML = zhtml = html;
+}
+
+function render() {
+  $('tfs').innerHTML = TF.map(([m, n]) => `<button data-m="${m}" aria-pressed="${m === tf}" ${all[m] ? '' : 'disabled'}>${n}</button>`).join('');
+  const last = R.b[R.b.length - 1], P = R.P;
+  $('last').textContent = `${live ? 'แท่งล่าสุด' : 'ราคาล่าสุดในไฟล์'} ${px(last.c)} · ${dt(base[base.length - 1].t, 1)} (เวลาโบรก)`;
+  zones();
+  const v = R.v, s = R.stats; $('ver').className = 'band ' + v.state;
+  const name = TF.find(x => x[0] === tf)[1];
+  $('vt').textContent = { few: `${name}: ตัวอย่างยังน้อยเกินสรุป`, pass: `${name}: ผ่านด่านแรก`, fail: `${name}: ยังไม่ผ่าน` }[v.state];
+  $('vd').textContent = (sample ? 'ผลนี้มาจากราคาจำลอง ไม่ใช่ทองจริง ' : '') + { few: 'ใช้ข้อมูลยาวขึ้น หรือดูไทม์เฟรมเล็กลง', pass: 'ขั้นต่อไปคือลองบัญชีเดโม ยังไม่ใช่เงินจริง', fail: 'ใช้โซนช่วยอ่านกราฟได้ แต่อย่าใช้เป็นสัญญาณเข้าเทรด' }[v.state];
+  $('checks').innerHTML = v.checks.map(c => `<li><b>${c[1] ? 'ผ่าน' : 'ไม่ผ่าน'}</b><span>${c[0]}</span><span>${c[2]}</span></li>`).join('');
+  $('figs').innerHTML = [[Math.round(s.win * 100) + '%', `ถึงเป้าก่อน stop (คุ้มทุนราว ${Math.round(100 / (1 + P.rr))}% ก่อนหักสเปรด)`], [sg(s.avg) + 'R', 'กำไรเฉลี่ยต่อไม้'], [s.dd.toFixed(1) + 'R', 'ขาดทุนสะสมลึกสุด'], [s.streak, 'แพ้ติดกันมากสุด (ไม้)']].map(x => `<div><b>${x[0]}</b><span class="soft">${x[1]}</span></div>`).join('');
+  $('cmp').innerHTML = TF.filter(x => all[x[0]]).map(([m, n]) => { const q = all[m]; return `<tr><td>${n}</td><td>${q.stats.n}</td><td>${Math.round(q.stats.win * 100)}%</td><td>${sg(q.stats.avg)}</td><td>${{ few: 'ข้อมูลน้อย', pass: 'ผ่าน', fail: 'ไม่ผ่าน' }[q.v.state]}</td></tr>`; }).join('');
+  $('tr').innerHTML = R.trades.slice(-8).reverse().map(t => `<tr><td><button data-i="${t.i}" data-z="${R.zones.indexOf(t.z)}" style="padding:0 10px">${dt(R.b[t.i].t)}</button></td><td class="${t.dir > 0 ? 'buy' : 'sell'}">${t.dir > 0 ? 'ซื้อ' : 'ขาย'}</td><td>${px(t.entry)}</td><td>${sg(t.r)}R</td></tr>`).join('');
+  draw(); charts();
+}
+
+function draw() {
+  const cv = $('cv'), W = cv.clientWidth, H = cv.clientHeight, k = devicePixelRatio || 1; if (!R || !W) return;
+  cv.width = W * k; cv.height = H * k; const g = cv.getContext('2d'); g.scale(k, k); g.font = '13px Anuphan,sans-serif';
+  const ink = col('--ink'), soft = col('--soft'), line = col('--line'), buy = col('--buy'), sell = col('--sell'), bg = col('--bg');
+  const b = R.b, ax = 68, w = (W - ax) / view.n, a0 = Math.round(view.end - view.n), from = Math.max(0, a0), to = Math.min(b.length, Math.round(view.end));
+  let hi = -Infinity, lo = Infinity; for (let i = from; i < to; i++) { hi = Math.max(hi, b[i].h); lo = Math.min(lo, b[i].l); }
+  const near = R.zones.filter(z => z.k < to && (z.dead < 0 || z.dead > from) && (z.state !== 'broken' && z.state !== 'expired' || focus === z || z.dead > from));
+  if (focus) { hi = Math.max(hi, focus.top); lo = Math.min(lo, focus.bot); }
+  const pad = (hi - lo) * .08 || 1; hi += pad; lo -= pad;
+  const X = i => (i - a0) * w, Y = p => 8 + (hi - p) / (hi - lo) * (H - 34);
+  const raw = (hi - lo) / 5, mag = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 5, 10].map(x => x * mag).find(x => x >= raw);
+  g.lineWidth = 1; g.textBaseline = 'middle';
+  for (let p = Math.ceil(lo / st) * st; p < hi; p += st) { const y = Y(p); g.strokeStyle = line; g.beginPath(); g.moveTo(0, y); g.lineTo(W - ax, y); g.stroke(); g.fillStyle = soft; g.fillText(st < 1 ? p.toFixed(2) : p.toFixed(0), W - ax + 8, y); }
+  g.save(); g.beginPath(); g.rect(0, 0, W - ax, H - 26); g.clip();
+  for (const z of near) {
+    const x = X(z.k), x2 = z.dead < 0 ? W - ax : X(z.dead), y = Y(z.top), h = Math.max(2, Y(z.bot) - y), c = z.dir > 0 ? buy : sell;
+    g.fillStyle = c; g.globalAlpha = z.state === 'fresh' ? .26 : z.state === 'touched' ? .13 : .06; g.fillRect(x, y, x2 - x, h); g.globalAlpha = 1;
+    if (z.state === 'fresh' || z === focus) { g.strokeStyle = c; g.lineWidth = z === focus ? 2.5 : 1; g.strokeRect(x, y, x2 - x, h); }
+  }
+  for (let i = from; i < to; i++) { const q = b[i], x = X(i) + w / 2, up = q.c >= q.o; g.strokeStyle = g.fillStyle = up ? buy : sell; g.lineWidth = 1; g.beginPath(); g.moveTo(x, Y(q.h)); g.lineTo(x, Y(q.l)); g.stroke(); const bw = Math.max(1, w * .68); g.fillRect(x - bw / 2, Math.min(Y(q.o), Y(q.c)), bw, Math.max(1, Math.abs(Y(q.o) - Y(q.c)))); }
+  if (cross >= from && cross < to) { const x = X(cross) + w / 2; g.strokeStyle = soft; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); g.setLineDash([]); }
+  g.restore();
+  const lp = b[b.length - 1].c, ly = Y(lp); if (ly > 0 && ly < H - 26) { g.fillStyle = ink; g.fillRect(W - ax + 2, ly - 11, ax - 2, 22); g.fillStyle = bg; g.fillText(lp.toFixed(2), W - ax + 7, ly); }
+  g.fillStyle = soft; g.textAlign = 'center'; const step = Math.max(1, Math.ceil(110 / w));
+  for (let i = Math.ceil(from / step) * step; i < to; i += step) { const x = X(i) + w / 2; if (x > 50 && x < W - ax - 50) g.fillText(dt(b[i].t), x, H - 11); }
+  const q = b[cross]; $('read').textContent = q ? `${dt(q.t)}  O ${px(q.o)}  H ${px(q.h)}  L ${px(q.l)}  C ${px(q.c)}` : 'กรอบเข้ม = ยังไม่ถูกแตะ จาง = แตะแล้วหรือหมดสภาพ';
+}
+
+function charts() {
+  const el = $('hist'), W = el.clientWidth, H = 220; if (!R || !W) return;
+  const T = (x, y, t, a = 'middle', c = '--soft') => `<text x="${x}" y="${y}" text-anchor="${a}" fill="var(${c})" font-size="14">${t}</text>`;
+  if (R.rand) {
+    const u = R.rand.runs, v = R.stats.avg, a = Math.min(u[0], v, 0), z = Math.max(u[u.length - 1], v, 0), m = (z - a) * .08 || .1, lo = a - m, hi = z + m, n = 32, bins = Array(n).fill(0);
+    u.forEach(x => bins[Math.min(n - 1, Math.floor((x - lo) / (hi - lo) * n))]++);
+    const top = Math.max(...bins), X = x => (x - lo) / (hi - lo) * W, side = X(v) > W / 2;
+    el.innerHTML = bins.map((c, i) => `<rect x="${i * W / n + 1}" width="${W / n - 2}" y="${190 - c / top * 140}" height="${c / top * 140}" fill="var(--soft)" opacity=".5"/>`).join('') + `<path d="M0 190H${W}" stroke="var(--line)"/><path d="M${X(v)} 24V190" stroke="var(--ink)" stroke-width="3"/>` + T(X(v) + (side ? -8 : 8), 34, `โซน ${sg(v)}R`, side ? 'end' : 'start', '--ink') + T(4, 210, sg(lo), 'start') + T(W - 4, 210, sg(hi), 'end') + (X(0) > 60 && X(0) < W - 60 ? T(X(0), 210, '0') : '');
+  } else el.innerHTML = T(W / 2, 110, 'ข้อมูลไม่พอสำหรับเทียบ');
+  const e = $('eq'), t = R.trades, y = [0]; t.forEach(x => y.push(y[y.length - 1] + x.r));
+  const hi = Math.max(...y, 1), lo = Math.min(...y, -1), w = e.clientWidth, Y = v => 14 + (hi - v) / (hi - lo) * 180, X = i => i / Math.max(1, y.length - 1) * (w - 60), l = y[y.length - 1];
+  e.innerHTML = `<path d="M0 ${Y(0)}H${w}" stroke="var(--line)"/><path fill="none" stroke="var(--ink)" stroke-width="2" d="M${y.map((v, i) => X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('L')}"/>` + T(w, Y(l) + 5, sg(l).replace(/\.\d(\d)$/, m => m.slice(0, 2)) + 'R', 'end', '--ink') + (t.length ? T(0, 214, dt(R.b[t[0].i].t), 'start') + T(w - 60, 214, dt(R.b[t[t.length - 1].i].t), 'end') : '');
+}
+
+const clamp = () => { view.n = Math.min(400, Math.max(20, view.n)); view.end = Math.min(R.b.length + view.n * .4, Math.max(Math.min(view.n, R.b.length), view.end)); };
+const zoom = f => { const n = view.n; view.n *= f; clamp(); view.end += (view.n - n) / 2; clamp(); draw(); };
+function go(z, i) { focus = z; const at = i ?? z.k; view.n = Math.max(80, Math.min(300, R.b.length - z.k + 10)); view.end = i == null && R.b.length - z.k < 290 ? R.b.length + 6 : at + view.n * .55; clamp(); draw(); $('cv').scrollIntoView({ block: 'center' }); }
+const pt = new Map(); let gap = 0, moved = 0;
+const at = e => Math.floor(e.offsetX / (($('cv').clientWidth - 68) / view.n) + Math.round(view.end - view.n));
+$('cv').onpointerdown = e => { $('cv').setPointerCapture(e.pointerId); pt.set(e.pointerId, e.offsetX); gap = 0; moved = 0; };
+$('cv').onpointermove = e => {
+  if (!pt.has(e.pointerId)) { if (e.pointerType === 'mouse') { cross = at(e); draw(); } return; }
+  const d = e.offsetX - pt.get(e.pointerId); pt.set(e.pointerId, e.offsetX); moved += Math.abs(d);
+  if (pt.size > 1) { const [a, b] = [...pt.values()], g = Math.max(10, Math.abs(a - b)); if (gap) zoom(gap / g); gap = g; }
+  else { view.end -= d / (($('cv').clientWidth - 68) / view.n); clamp(); draw(); }
+};
+$('cv').onpointerup = e => { pt.delete(e.pointerId); gap = 0; if (moved < 6) { cross = at(e); draw(); } };
+$('cv').onpointercancel = e => { pt.delete(e.pointerId); gap = 0; };
+$('cv').addEventListener('wheel', e => { if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(e.deltaY > 0 ? 1.15 : .87); } }, { passive: false });
+$('cv').onkeydown = e => { const s = { ArrowLeft: -8, ArrowRight: 8 }[e.key]; if (s) { e.preventDefault(); view.end += s; clamp(); draw(); } };
+$('in').onclick = () => zoom(.75); $('out').onclick = () => zoom(1.33); $('now').onclick = () => { focus = null; view.end = R.b.length + 6; clamp(); draw(); };
+$('tfs').onclick = e => { const m = e.target.dataset.m; if (m) pick(+m); };
+document.addEventListener('click', e => { const q = e.target.closest('button[data-z]'); if (q) go(R.zones[+q.dataset.z], q.dataset.i ? +q.dataset.i : undefined); });
+
+const form = () => { const o = opt(); $('form').innerHTML = `<label>กฎหาโซน<select id="s-rule"><option value="sd">ดีมาน/ซัพพลาย (เหมือนแอพมือถือ)</option><option value="ob">Order Block (แบบในคลิป)</option></select><small>เปลี่ยนแล้วคำนวณใหม่ทั้งหมด</small></label>` + F.filter(f => o.rule === 'ob' || f[0] === 'rr' || f[0] === 'spread').map(([k, n, h, lo, hi, s]) => `<label>${n}<input id="s-${k}" data-k="${k}" type="number" inputmode="decimal" min="${lo}" max="${hi}" step="${s}" value="${o[k]}"><small>${h}</small></label>`).join(''); $('s-rule').value = o.rule; };
+const save = () => { try { localStorage.setItem('ob-set', JSON.stringify(S)); } catch {} const end = view.end; compute(); pick(tf); view.end = end; clamp(); draw(); };
+$('form').onchange = e => { if (e.target.id === 's-rule') { S.rule = e.target.value; form(); save(); return; } const f = F.find(x => x[0] === e.target.dataset.k); let v = parseFloat(e.target.value); if (!isFinite(v)) v = OB.DEF[f[0]]; v = Math.min(f[4], Math.max(f[3], v)); if (f[0] === 'swing') v = Math.round(v); e.target.value = v; S[f[0]] = v; save(); };
+$('reset').onclick = () => { S = {}; form(); save(); };
+
+function use(text, name) {
+  const { bars, bad } = OB.parse(text);
+  if (bars.length < 300) { say(`อ่าน ${name} ได้แค่ ${bars.length} แท่ง ต้องมีอย่างน้อย 300 แท่ง ตรวจว่าเป็นไฟล์จาก Export Bars ของ MT5`, 1); return false; }
+  const old = base; base = bars;
+  if (!compute()) { base = old; if (old) compute(); say('ไฟล์นี้ใช้ไม่ได้ ต้องเป็นแท่ง M1, M5, M15, H1, H4 หรือ D1', 1); return false; }
+  sample = false; say(`${name}: ${bars.length.toLocaleString('en-US')} แท่ง ${dt(bars[0].t, 1).split(' ')[0]} – ${dt(bars[bars.length - 1].t, 1).split(' ')[0]}${bad > 1 ? ` ข้าม ${bad} บรรทัดที่อ่านไม่ได้` : ''}`); pick(tf); return true;
+}
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; say('กำลังอ่านไฟล์…'); await new Promise(r => setTimeout(r, 30));
+  try { const t = OB.decode(await f.arrayBuffer()); if (use(t, f.name)) idb('readwrite', s => s.put({ t, n: f.name }, 'last')); } catch { say('เปิดไฟล์นี้ไม่ได้ ลอง export ใหม่จาก MT5', 1); }
+  e.target.value = '';
+};
+// โหมดคอม: ราคาสดจาก MT5 ผ่าน app.py ที่รันในเครื่องเดียวกัน (อ่านอย่างเดียว ไม่มีคำสั่งเทรด)
+const DESK = location.hostname === '127.0.0.1';
+const api = async u => { const r = await fetch(u), j = await r.json(); if (j.error) throw Error(j.error); return j; };
+let sym = '', ac = null, told = new Set(), lastTick = 0, spreadNow = 0;
+try { sym = localStorage.getItem('ob-sym') || ''; } catch {}
+const bars = a => a.map(([t, o, h, l, c]) => ({ t: t * 1000, o, h, l, c }));
+function ring(key, text) {
+  if (told.has(key)) return; told.add(key); say(`${p2(new Date().getHours())}:${p2(new Date().getMinutes())} น. ${text}`);
+  document.title = text; setTimeout(() => { document.title = 'โซนทอง'; }, 20000);
+  if (ac) [0, .25].forEach(d => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.value = .15; o.connect(g).connect(ac.destination); o.start(ac.currentTime + d); o.stop(ac.currentTime + d + .15); });
+}
+$('bell').onclick = () => { if (ac) { ac.close(); ac = null; } else ac = new AudioContext(); $('bell').textContent = ac ? 'ปิดเสียงเตือน' : 'เปิดเสียงเตือน'; $('bell').setAttribute('aria-pressed', !!ac); };
+$('lspread').onclick = () => { S.spread = Math.max(0, Math.round(spreadNow * 100) / 100); form(); save(); };
+$('sym').onchange = e => { sym = e.target.value; try { localStorage.setItem('ob-sym', sym); } catch {} live = false; told.clear(); };
+// quiet: ตอนเพิ่งเปิดแอพ ให้จำโซนที่ราคาอยู่ข้างในไว้ก่อน ไม่ต้องร้องเตือนของเก่า
+function watch(quiet) {
+  const n = TF.find(x => x[0] === tf)[1], p = R.b[R.b.length - 1].c;
+  for (const z of R.zones) {
+    if (z.state !== 'fresh' && z.state !== 'touched') continue;
+    const s = sd() ? state(z) : p <= z.top && p >= z.bot ? 'in' : 'wait'; if (s === 'wait') continue;
+    const k = [sym, tf, R.P.rule, R.b[z.k].t, z.dir, s].join(), side = z.dir > 0 ? 'ดีมาน' : 'ซัพพลาย';
+    if (quiet) told.add(k); else ring(k, s === 'ready' ? `${n} แท่งยืนยันที่${side} ${px(z.bot)}–${px(z.top)}` : `${n} ราคาเข้า${side} ${px(z.bot)}–${px(z.top)}`);
+  }
+}
+async function connect() {
+  const st = await api('/api/status?symbol=' + encodeURIComponent(sym)); sym = st.symbol;
+  $('sym').replaceChildren(...st.symbols.map(x => new Option(x, x, x === sym, x === sym)));
+  say('กำลังโหลดราคาย้อนหลังจาก MT5…');
+  const d = await api('/api/bars?n=100000&symbol=' + encodeURIComponent(sym));
+  if (d.bars.length < 300) throw Error(`MT5 ให้มาแค่ ${d.bars.length} แท่ง เปิดกราฟ ${sym} M15 ใน MT5 แล้วเลื่อนย้อนหลังสักครู่`);
+  base = bars(d.bars); sample = false; all = {}; if (!compute()) throw Error('ข้อมูลจาก MT5 ใช้คำนวณไม่ได้');
+  live = true; pick(tf); $('live').hidden = false; watch(true);
+  say(`เชื่อม MT5 แล้ว · ${st.server}${st.demo ? ' (บัญชีเดโม)' : ''} · ${sym} · ย้อนหลัง ${base.length.toLocaleString('en-US')} แท่ง M15 ตั้งแต่ ${dt(base[0].t, 1).split(' ')[0]}`);
+}
+async function tick() {
+  const last = base[base.length - 1].t, gap = lastTick ? Math.ceil((Date.now() - lastTick) / 9e5) : 0;
+  const d = await api(`/api/bars?n=${Math.min(3000, 3 + gap)}&symbol=${encodeURIComponent(sym)}`); lastTick = Date.now();
+  let fresh = false;
+  for (const b of bars(d.bars)) {
+    let i = base.length - 1; while (i >= 0 && base[i].t > b.t) i--;
+    if (i >= 0 && base[i].t === b.t) base[i] = b; else if (b.t > base[base.length - 1].t) { base.push(b); fresh = true; }
+  }
+  const x = base[base.length - 1];
+  spreadNow = d.ask - d.bid;
+  $('lp').textContent = px(d.bid); $('lq').textContent = `ซื้อ ${px(d.ask)} · ขาย ${px(d.bid)}${d.age > 120 ? ' · ราคาไม่ขยับ ตลาดอาจปิดอยู่' : ''}`;
+  $('lspread').textContent = `สเปรดตอนนี้ $${px(spreadNow)} ใช้ค่านี้`;
+  if (fresh) {
+    const tail = view.end >= R.b.length - 1, away = R.b.length - view.end, f = focus && [focus.k, focus.dir].join(), t0 = R.b[0].t;
+    compute(); R = all[tf]; view.end = tail ? R.b.length + 6 : R.b.length - away; cross = -1;
+    focus = f && R.b[0].t === t0 ? R.zones.find(z => [z.k, z.dir].join() === f) || null : null; clamp(); render();
+  } else {
+    for (const m in all) { const q = all[m].b[all[m].b.length - 1]; q.c = x.c; q.h = Math.max(q.h, x.h); q.l = Math.min(q.l, x.l); }
+    $('last').textContent = `แท่งล่าสุด ${px(x.c)} · ${dt(x.t, 1)} (เวลาโบรก)`; zones(); draw();
+  }
+  watch(false);
+}
+async function loop() {
+  let wait = 1000;
+  try { if (live) await tick(); else { lastTick = 0; await connect(); } }
+  catch (e) { live = false; $('live').hidden = true; say((e instanceof TypeError ? 'โปรแกรมหลังบ้านปิดอยู่ ปิดหน้านี้แล้วเปิด start.bat ใหม่' : e.message) + (sample ? ' (กราฟข้างล่างเป็นราคาจำลอง)' : ''), 1); wait = 5000; }
+  setTimeout(loop, wait);
+}
+form(); base = OB.demo(); sample = true; compute(); pick(tf);
+if (DESK) { document.querySelector('.file').hidden = true; document.querySelector('.file').style.display = 'none'; $('exp').hidden = true; $('foot').textContent = 'ราคามาจาก MT5 ในเครื่องนี้ แอพอ่านอย่างเดียว ส่งคำสั่งซื้อขายไม่ได้'; loop(); }
+else { say('กำลังแสดงราคาจำลอง ไม่ใช่ราคาทองจริง เปิดไฟล์จาก MT5 เพื่อเริ่มใช้'); idb('readonly', s => s.get('last')).then(x => { if (x?.t) use(x.t, x.n); }); }
+const ro = new ResizeObserver(() => { draw(); charts(); }); ro.observe($('cv'));
+const mo = new MutationObserver(draw); mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change', draw); document.fonts?.ready.then(draw);
+}
+</script></body></html>
