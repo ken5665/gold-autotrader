@@ -28,7 +28,9 @@ data class TradeReq(
     /** 0.5 for counter-trend trades, 0.75 when the main trend is unclear */
     val sizeMult: Double = 1.0,
     /** approved by the user with /take: skip the soft pre-trade checks (hard safety rules still apply) */
-    val approved: Boolean = false
+    val approved: Boolean = false,
+    /** the user pressed "เข้า" on a card: use exactly the card's SL/TP distances */
+    val confirmed: Boolean = false, val planId: Int = 0
 )
 
 /**
@@ -49,8 +51,6 @@ object AutoTrader {
     fun logExternal(ctx: Context, s: String) = log(ctx, s)
     /** A gold position the user opened by hand in MT5 on the other side (seen at the last sync). */
     private fun manualOpposite(ctx: Context, side: Int) = (prefs(ctx).getString("manual_sides", "") ?: "").split(",").mapNotNull { it.toIntOrNull() }.contains(-side)
-    /** With the minimum lot (0.01) a single loss may use up to this share of the portfolio (was 30% — far above the 1% plan). */
-    const val MAX_MINLOT_LOSS = 0.05
     /** SL distance limits in price units (gold: 1.00 = 100 points). */
     const val MIN_SL = 6.0
     const val MAX_AUTO_SL = 10.0
@@ -173,28 +173,25 @@ object AutoTrader {
         return null
     }
 
-    /** Lot from the portfolio: 1% risk; if that is below 0.01, use 0.01 only when the loss stays ≤ 10%. */
+    /** Lot from the portfolio's risk %; no order when even 0.01 would risk more than that (RiskRules). */
     fun lotFor(ctx: Context, dist: Double, sizeMult: Double = 1.0): Pair<Double, String?> {
         val st = Store(ctx)
-        val perLot = dist * st.contract
-        if (perLot <= 0) return 0.0 to "SL ผิดปกติ"
         val half = if (prefs(ctx).getBoolean("half_size", false)) 0.5 else 1.0
-        val risk = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1) * half * sizeMult
-        val lot = floor(st.balance * risk / 100 / perLot / 0.01) * 0.01
-        if (lot >= 0.01) return lot to null
-        val minLoss = 0.01 * perLot
-        return if (minLoss <= st.balance * MAX_MINLOT_LOSS) 0.01 to null
-        else 0.0 to "lot ขั้นต่ำ 0.01 จะเสีย ~$%.2f ถ้าโดน SL (เกิน %.0f%% ของพอร์ต $%.2f)".format(minLoss, MAX_MINLOT_LOSS * 100, st.balance)
+        val set = min(st.riskPct, st.riskDyn).coerceAtLeast(0.1)
+        // the small-portfolio test uses the full risk %, the size is then reduced by the half/counter-trend factors
+        val (full, err) = RiskRules.lot(st.balance, set, dist, st.contract)
+        if (err != null) return 0.0 to err
+        return maxOf(0.01, floor(full * half * sizeMult / 0.01 + 1e-9) * 0.01) to null
     }
 
     // ---------------------------------------------------------------- pre-trade checklist
-    private fun preChecks(ctx: Context, r: TradeReq): List<Check> {
+    fun preChecks(ctx: Context, r: TradeReq): List<Check> {
         val b = SignalService.lastBrain
         val st = Store(ctx)
-        val (slD, tpD) = if (r.paxgPrices) abs(r.entry - r.sl) to abs(r.tp - r.entry)
+        val (slD, tpD) = if (r.paxgPrices || r.confirmed) abs(r.entry - r.sl) to abs(r.tp - r.entry)
             else planStops(abs(r.entry - r.sl), abs(r.tp - r.entry)).let { it.first to it.second }
         // the news bot trades right after a release on purpose; everyone else waits 30 min around it
-        val news = !r.source.startsWith("NEWS") && ((b?.newsBlock ?: false) || News.times(ctx).any { abs(it - System.currentTimeMillis()) < 30 * 60_000L })
+        val news = !r.source.startsWith("NEWS") && ((b?.newsBlock ?: false) || RiskRules.inNewsWindow(System.currentTimeMillis(), News.times(ctx), st.newsBefore, st.newsAfter))
         val room = SignalService.lastLiq?.room(r.side) ?: Double.NaN
         return PreTrade.evaluate(System.currentTimeMillis(), r.side, slD, tpD, news,
             b?.mainTrend?.dir ?: 0, b?.mainExhausted ?: false, r.sizeMult, room, st.balance,
@@ -238,6 +235,7 @@ object AutoTrader {
      */
     fun review(ctx: Context, r: TradeReq, checks: List<Check>?, why: String) {
         val app = ctx.applicationContext
+        if (PlanDesk.on(app)) { PlanDesk.ask(app, r, why); return }       // plan mode: one kind of card, with buttons
         worker.execute {
             val cs = try { checks ?: preChecks(app, r) } catch (_: Exception) { emptyList() }
             val p = prefs(app)
@@ -300,6 +298,8 @@ object AutoTrader {
             if (r.source.startsWith("NEWS")) { if (!NewsBot.on(app)) return }      // the news bot has its own switch
             else if (src == "TG" && !isTg || src == "ULTRA" && isTg) return
         }
+        // plan mode: nothing is sent to MT5 until the user presses "เข้า" on a card
+        if (!dryRun && r.leg != 2 && !r.confirmed && PlanDesk.on(app)) { PlanDesk.ask(app, r); return }
         worker.execute {
             // check everything before every order; anything the bot will not do alone goes to the user
             if (!dryRun && r.leg != 2) {
@@ -335,6 +335,7 @@ object AutoTrader {
                 msg += "\n— ไม้วิ่งต่อ —\n" + m2
             }
             log(app, msg)
+            if (r.planId > 0 && msg.startsWith("✅")) PlanDesk.opened(app, r.planId)
             if (!dryRun) TgBot.send(app, "🤖 สั่งเทรดใน MT5\n$msg")
             Handler(Looper.getMainLooper()).post {
                 android.widget.Toast.makeText(app, msg.lines().first(), android.widget.Toast.LENGTH_LONG).show()
@@ -446,7 +447,8 @@ object AutoTrader {
         val sigSl = abs(r.entry - r.sl)
         val sigTp = abs(r.tp - r.entry)
         if (sigSl <= 0 || sigTp <= 0) return abort("❌ SL/TP ของสัญญาณผิดปกติ — ยกเลิก")
-        var (slDist, tpDist, stopWhy) = if (r.source == "ทดสอบ") Triple(sigSl, sigTp, "ทดสอบ") else planStops(sigSl, sigTp)
+        var (slDist, tpDist, stopWhy) = if (r.source == "ทดสอบ") Triple(sigSl, sigTp, "ทดสอบ")
+            else if (r.confirmed) Triple(sigSl, sigTp, "SL/TP ตามการ์ดที่คุณยืนยัน") else planStops(sigSl, sigTp)
         if (r.slDistOverride > 0) slDist = r.slDistOverride
 
         // real account state: free margin with no open position = equity

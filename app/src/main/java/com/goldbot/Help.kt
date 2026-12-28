@@ -9,7 +9,8 @@ object Help {
             Cmd("zones", "รูปตีกรอบดีมาน/ซัพพลาย พร้อมเงื่อนไขที่ต้องรอ"),
             Cmd("story", "สถิติรูปแบบกราฟในอดีต และคะแนนทายถูก/ผิดของบอท"),
             Cmd("story_demo", "ดูตัวอย่างการอ่านกราฟพร้อมรูป"),
-            Cmd("plan", "แผนวันนี้ แนวสภาพคล่อง เทรนด์หลัก + รูปกรอบ"),
+            Cmd("plan", "Game Plan ตอนนี้ (หรือบอกว่ายังไม่มีแผน)"),
+            Cmd("week", "สรุปแผน 7 วัน: ได้เข้า/ไม่ได้เข้า, R, drawdown"),
             Cmd("news", "ข่าววันนี้ และวิเคราะห์ข่าวถัดไป"),
             Cmd("brief", "ข้อความเช้า: แผน คำคม ดวง เป้าหมาย"),
             Cmd("odds", "จำลอง 10,000 รอบว่าจะถึง TP หรือ SL ก่อน", "buy 3650 3640 3670")),
@@ -21,6 +22,11 @@ object Help {
             Cmd("calc", "คิดเงินจากล็อตและจำนวนจุด", "0.02 500"),
             Cmd("target", "ดูหรือตั้งเป้ากำไรต่อวัน (ดอลลาร์)", "20")),
         "⚙️ สั่งบอทเทรด (มีผลกับออเดอร์)" to listOf(
+            Cmd("plan_on", "โหมดแผน: ทุกออเดอร์ต้องกดยืนยัน (เดโม)"),
+            Cmd("plan_off", "ปิดโหมดแผน กลับไปแบบเดิม"),
+            Cmd("ok", "กดเข้าออเดอร์จากการ์ด (แทนปุ่ม)", "เลขการ์ด"),
+            Cmd("no", "ไม่เข้าออเดอร์จากการ์ด", "เลขการ์ด"),
+            Cmd("newswindow", "ตั้งเวลางดเข้าก่อน/หลังข่าว (นาที)", "30 30"),
             Cmd("start", "เปิดให้บอทกดเทรดเอง"),
             Cmd("stop", "หยุดบอทกดเทรด (ไม้ที่เปิดอยู่ไม่ถูกปิด)"),
             Cmd("take", "เข้าออเดอร์ที่บอทส่งให้ตัดสินใจ ภายใน 15 นาที", "เลขออเดอร์"),
@@ -58,7 +64,7 @@ object Help {
     } + "\n\n👉 ใช้บ่อยสุด: /zones · /status · /news · /stop"
 
     /** Tapping a menu entry sends it at once, so commands that open or close trades are left out of the menu (typing them still works). */
-    val NOT_IN_MENU = setOf("closeall", "start", "newsbot_on")
+    val NOT_IN_MENU = setOf("closeall", "start", "newsbot_on", "plan_off", "ok", "no")
 
     /** Telegram's setMyCommands payload. */
     fun menuJson(): String = ALL.filter { it.name !in NOT_IN_MENU }.joinToString(",", "[", "]") { c ->

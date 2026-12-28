@@ -85,7 +85,7 @@ object TgBot {
             try { if (call(token(ctx), "setMyCommands", "commands=" + enc(Help.menuJson())).optBoolean("ok")) p.edit().putInt("menu_set", menu).apply() } catch (_: Exception) {}
         }
         val off = p.getLong("bot_offset", 0)
-        val res = try { call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\"]")) }
+        val res = try { call(token(ctx), "getUpdates", "timeout=0&offset=${off}&allowed_updates=" + enc("[\"message\",\"callback_query\"]")) }
             catch (e: Exception) { p.edit().putString("poll_err", e.javaClass.simpleName).apply(); return }
         if (!res.optBoolean("ok", true)) { p.edit().putString("poll_err", res.optString("description")).apply(); return }
         p.edit().putLong("poll_ok_at", System.currentTimeMillis()).putString("poll_err", "").apply()
@@ -94,6 +94,13 @@ object TgBot {
         for (i in 0 until arr.length()) {
             val u = arr.getJSONObject(i)
             next = maxOf(next, u.getLong("update_id") + 1)
+            u.optJSONObject("callback_query")?.let { q ->
+                val data = q.optString("data")
+                if (q.optJSONObject("message")?.optJSONObject("chat")?.get("id")?.toString() == chatId(ctx)) {
+                    try { call(token(ctx), "answerCallbackQuery", "callback_query_id=" + enc(q.getString("id"))) } catch (_: Exception) {}
+                    data.substringAfter(':').toIntOrNull()?.let { PlanDesk.answer(ctx, it, data.startsWith("ok:")) }
+                }
+            }
             val msg = u.optJSONObject("message") ?: continue
             if (msg.optJSONObject("chat")?.get("id")?.toString() != chatId(ctx)) continue
             val text = msg.optString("text").trim()
@@ -110,7 +117,16 @@ object TgBot {
                 }
                 continue
             }
+            val arg = text.substringAfter(' ', "").trim()
             when (cmd) {
+                "/ok", "/no" -> { PlanDesk.answer(ctx, arg.removePrefix("#").toIntOrNull() ?: -1, cmd == "/ok"); continue }
+                "/plan_on" -> { PlanDesk.setOn(ctx, true); send(ctx, "🗺️ เปิดโหมดแผนแล้ว: ทุกออเดอร์ของบอทต้องกดยืนยัน (บัญชีเดโมเท่านั้น)"); continue }
+                "/plan_off" -> { PlanDesk.setOn(ctx, false); send(ctx, "🗺️ ปิดโหมดแผนแล้ว — บอทกลับไปทำงานแบบเดิม (อาจเข้าเองโดยไม่ถาม ถ้าเปิดกดเทรดอัตโนมัติ)"); continue }
+                "/plan" -> if (PlanDesk.on(ctx)) { heavy(ctx) { PlanDesk.show(ctx) }; continue }
+                "/week" -> { heavy(ctx) { send(ctx, PlanDesk.week(ctx)) }; continue }
+                "/newswindow" -> { val n = arg.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }; val s = Store(ctx)
+                    if (n.size == 2) { s.newsBefore = n[0]; s.newsAfter = n[1] }
+                    send(ctx, "📰 งดเข้าใหม่ก่อนข่าวแรง ${s.newsBefore} นาที · หลังข่าว ${s.newsAfter} นาที\nตั้งใหม่: /newswindow 45 30"); continue }
                 "/positions", "/pos" -> { AutoTrader.runExclusive { send(ctx, Manager.syncNow(ctx) + "\n" + Manager.status(ctx)) }; send(ctx, "🔄 กำลังเปิด MT5 อ่านไม้และยอดเงินจริง…"); continue }
                 "/closeall" -> { AutoTrader.runExclusive { send(ctx, Mt5.closeAll(ctx, setOf(1, -1), "สั่งปิดจาก Telegram")); Manager.syncNow(ctx) }; send(ctx, "🛑 กำลังปิดไม้ทองทั้งหมดใน MT5…"); continue }
                 "/journal" -> { val j = Manager.journal(ctx); send(ctx, Journal.stats(Journal.week(j, System.currentTimeMillis()), "📒 7 วันล่าสุด") + "\n\n" + Journal.stats(j, "📚 ทั้งหมด") +
@@ -193,6 +209,17 @@ object TgBot {
         }
         if (sb.isNotEmpty()) out.add(sb.toString().trimEnd())
         return out
+    }
+
+    /** A message with inline buttons (label to callback data). Call from a background thread. */
+    fun sendButtons(ctx: Context, text: String, vararg buttons: Pair<String, String>): Boolean {
+        if (!ready(ctx)) return false
+        val row = org.json.JSONArray()
+        for ((label, data) in buttons) row.put(JSONObject().put("text", label).put("callback_data", data))
+        val kb = JSONObject().put("inline_keyboard", org.json.JSONArray().put(row)).toString()
+        return try {
+            call(token(ctx), "sendMessage", "chat_id=" + enc(chatId(ctx)) + "&text=" + enc(text) + "&reply_markup=" + enc(kb)).optBoolean("ok")
+        } catch (_: Exception) { false }
     }
 
     /** Send now and report whether Telegram accepted every part. Call from a background thread. */

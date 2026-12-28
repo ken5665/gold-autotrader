@@ -34,6 +34,13 @@ class Store(ctx: Context) {
     var tgKeyword: String
         get() = p.getString("tgKey", "Gold miner premium")!!
         set(v) = p.edit().putString("tgKey", v).apply()
+    /** no new entries this many minutes before / after a high-impact USD release */
+    var newsBefore: Int
+        get() = p.getInt("news_before", 30)
+        set(v) = p.edit().putInt("news_before", v.coerceIn(5, 240)).apply()
+    var newsAfter: Int
+        get() = p.getInt("news_after", 30)
+        set(v) = p.edit().putInt("news_after", v.coerceIn(5, 240)).apply()
     var newsList: String
         get() = p.getString("newsList", "")!!
         set(v) = p.edit().putString("newsList", v).apply()
@@ -98,7 +105,7 @@ class Store(ctx: Context) {
     }
 
     fun cfg() = BrainCfg(
-        mode = mode, newsMode = newsMode, news = newsTimes() + autoNews,
+        mode = mode, newsMode = newsMode, news = newsTimes() + autoNews, newsBefore = newsBefore, newsAfter = newsAfter,
         balance = balance, riskPct = riskPct, tp1R = tp1R, tp2R = tp2R,
         contract = contract, maxDayR = maxDayR, cost = cost, disabled = disabled,
         councilMin = d("t_council", 5.0).toInt(), minSlAtr = d("t_minsl", 0.8), sessStartH = d("t_sess", 8.0).toInt(), quantVeto = d("t_qveto", 0.1),

@@ -357,7 +357,9 @@ class SignalService : Service() {
                     lastCheckAt = System.currentTimeMillis()
                     checkOnce(this, notifyNew = true)
                     try { ZoneWatch.tick(this) } catch (_: Exception) {}
-                    try { StoryWatch.tick(this) } catch (_: Exception) {}
+                    // plan mode sends one short plan instead of the chart-story messages
+                    if (!PlanDesk.on(this)) try { StoryWatch.tick(this) } catch (_: Exception) {}
+                    try { PlanDesk.tick(this) } catch (_: Exception) {}
                     try { morningBrief(this, false) } catch (_: Exception) {}
                 } else {
                     st.status = "ตลาดทองปิด (เสาร์-อาทิตย์) — รอเปิด"

@@ -526,6 +526,42 @@ fun main() {
         println(t)
     }
 
+    // 17) game plan and risk veto
+    run {
+        val (l1, e1) = RiskRules.lot(1000.0, 1.0, 10.0, 100.0)
+        check("risk: lot from % and stop", Math.abs(l1 - 0.01) < 1e-9 && e1 == null)
+        check("risk: floors, never rounds up", Math.abs(RiskRules.lot(5000.0, 1.0, 7.0, 100.0).first - 0.07) < 1e-9)
+        val (l2, e2) = RiskRules.lot(300.0, 1.0, 6.0, 100.0)
+        check("risk: too small a portfolio does not enter", l2 == 0.0 && e2 != null, "$e2")
+        val ok = RiskRules.In(true, true, null, null, 0, false, null)
+        check("risk: clean order passes", RiskRules.veto(ok).isEmpty())
+        check("risk: each rule alone vetoes", listOf(ok.copy(demo = false), ok.copy(session = false), ok.copy(news = "n"), ok.copy(breaker = "b"),
+            ok.copy(tradesToday = 3), ok.copy(opposite = true), ok.copy(lotErr = "l")).all { RiskRules.veto(it).size == 1 })
+        val t0 = 1_000_000_000L
+        check("news window uses the set minutes", RiskRules.inNewsWindow(t0 - 44 * 60_000L, listOf(t0), 45, 10) && !RiskRules.inNewsWindow(t0 + 11 * 60_000L, listOf(t0), 45, 10))
+        fun bar(h: Double, l: Double, c: Double) = Candle(0, c, h, l, c)
+        check("paper: stop first when one candle hits both", Paper.outcome(1, 100.0, 90.0, 120.0, listOf(bar(125.0, 89.0, 100.0)), 0.0) == -1.0)
+        check("paper: target after cost", Math.abs(Paper.outcome(-1, 100.0, 110.0, 80.0, listOf(bar(101.0, 79.0, 80.0)), 0.3)!! - 1.97) < 1e-9)
+        check("paper: unfinished stays open", Paper.outcome(1, 100.0, 90.0, 120.0, listOf(bar(105.0, 99.0, 101.0)), 0.3) == null)
+        check("paper: drawdown in R", Math.abs(Paper.maxDD(listOf(1.0, -1.0, -1.0, 2.0)) - 2.0) < 1e-9)
+        val flat = (0 until 300).map { Candle(it * 3600_000L, 100.0, 101.0, 99.0, 100.0, 0.0, (it + 1) * 3600_000L) }
+        val d = Planner.draft(flat, flat)
+        check("plan: no trend, no plan", d.plan == null && d.why.isNotEmpty(), d.why)
+        val z = SDZone("1h", true, 100.0, 104.0, 0L, 2.0, 0)
+        val p = GamePlan(1, z, 104.0, 98.0, 130.0, 0L, PlanState.WAIT).also { it.atr = 5.0 }
+        fun c(i: Int, o: Double, h: Double, l: Double, cl: Double) = Candle(i * 3600_000L, o, h, l, cl, 0.0, (i + 1) * 3600_000L)
+        val base = (0 until 40).map { c(it, 115.0, 116.0, 114.0, 115.0) }
+        check("plan: waits above the zone", Planner.step(p, base).state == PlanState.WAIT)
+        check("plan: price inside the zone", Planner.step(p, base + c(40, 110.0, 111.0, 103.0, 103.5)).state == PlanState.INSIDE)
+        check("plan: close through the zone cancels", Planner.step(p, base + c(40, 104.0, 105.0, 95.0, 96.0)).state == PlanState.CANCELLED)
+        check("plan: target reached without a pullback cancels", Planner.step(p, base + c(40, 120.0, 131.0, 119.0, 129.0)).state == PlanState.CANCELLED)
+        val trig = base + c(40, 110.0, 111.0, 103.0, 103.5) + c(41, 104.0, 114.0, 103.0, 113.0)
+        val far = GamePlan(1, z, 104.0, 98.0, 150.0, 0L, PlanState.WAIT).also { it.atr = 5.0 }
+        val rd = Planner.step(far, trig)
+        check("plan: confirmation candle makes it READY at its close", rd.state == PlanState.READY && rd.entry == 113.0 && rd.sl == 99.0 && rd.rr >= 1.5, "$rd")
+        check("plan: trigger too far to be worth it cancels", Planner.step(p, trig).state == PlanState.CANCELLED)
+    }
+
     // 16) help: names Telegram accepts, no duplicates, and the same commands TgBot really handles
     run {
         val names = Help.ALL.map { it.name }

@@ -60,6 +60,7 @@ object ZoneWatch {
         val room = 10 - p.getInt("zone_n", 0); if (room <= 0) return
         val send = msgs.take(room)
         p.edit().putInt("zone_n", p.getInt("zone_n", 0) + send.size).apply()
+        if (PlanDesk.on(ctx)) return      // plan mode: levels are still tracked for the checks, but only the plan is announced
         TgBot.send(ctx, "🧱 โครงสร้าง/ดีมาน/ซัพพลาย อัปเดต\n\n" + send.joinToString("\n") + "\n(แจ้งเตือนอัตโนมัติ ไม่ใช่คำสั่งเทรด — บอทเข้าไม้เองเฉพาะเมื่อผ่านเช็คลิสต์)")
         ZoneCard.push(ctx)
     }
