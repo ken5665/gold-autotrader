@@ -562,6 +562,18 @@ fun main() {
         check("plan: trigger too far to be worth it cancels", Planner.step(p, trig).state == PlanState.CANCELLED)
     }
 
+    // 18) picture marks (display only)
+    run {
+        fun c(i: Int, h: Double, l: Double) = Candle(i * 3600_000L, (h + l) / 2, h, l, (h + l) / 2, 0.0, (i + 1) * 3600_000L)
+        val base = (0 until 30).map { c(it, 101.0, 99.0) }
+        val gapUp = base + c(30, 108.0, 100.0) + c(31, 110.0, 106.0)          // 101..106 never traded back
+        check("marks: unfilled gap is found", PlanMarks.gaps(gapUp).any { it.up && it.lo == 101.0 && it.hi == 106.0 }, "${PlanMarks.gaps(gapUp)}")
+        check("marks: a filled gap is dropped", PlanMarks.gaps(gapUp + c(32, 107.0, 100.5)).none { it.lo == 101.0 })
+        val lq = LiqMap(100.0, 1.0, 105.0, 95.0, 103.0, 97.0, 103.05, 96.0, 120.0, 80.0, emptyList(), emptyList(), Double.NaN, Double.NaN)
+        val l = PlanMarks.liquidity(lq, 100.0)
+        check("marks: two nearest each side, one per price", l.map { it.price } == listOf(103.0, 105.0, 97.0, 96.0), "$l")
+    }
+
     // 16) help: names Telegram accepts, no duplicates, and the same commands TgBot really handles
     run {
         val names = Help.ALL.map { it.name }

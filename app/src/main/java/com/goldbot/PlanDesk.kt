@@ -156,9 +156,13 @@ object PlanDesk {
 
     private fun used(ctx: Context) = (prefs(ctx).getString("used_zones", "") ?: "").split(",").mapNotNull { it.toLongOrNull() }
 
-    private fun picture(ctx: Context, cs: List<Candle>, p: GamePlan) = try {
-        ZoneCard.png(cs.takeLast(400), listOf(ZonePlan(p.zone, if (p.state == PlanState.READY) ZoneState.READY else ZoneState.WAIT, false, p.atr)), off(ctx))
-    } catch (_: Throwable) { null }
+    /** A picture that cannot be drawn must never stop the plan: the text goes out without it. */
+    private fun picture(ctx: Context, cs: List<Candle>, p: GamePlan) = try { PlanChart.png(cs.takeLast(400), p, off(ctx)) } catch (_: Throwable) { null }
+
+    /** Nearest liquidity above and below, for the /plan text. Display only. */
+    private fun liquidity(ctx: Context, cs: List<Candle>) = try {
+        "\n\n" + PlanMarks.text(PlanMarks.liquidity(Liquidity.build(cs.takeLast(400)), cs.last().c), cs.last().c, off(ctx))
+    } catch (_: Exception) { "" }
 
     private fun say(ctx: Context, cs: List<Candle>, p: GamePlan, text: String) {
         val png = picture(ctx, cs, p)
@@ -168,9 +172,9 @@ object PlanDesk {
     /** /plan */
     fun show(ctx: Context) {
         val cs = h1(); val p = load(ctx)
-        if (p != null) return say(ctx, cs, p, "🗺️ แผนตอนนี้ (${if (p.state == PlanState.INSIDE) "ราคาอยู่ในโซน" else "รอราคาเข้าโซน"})\n" + Planner.text(p, off(ctx)))
+        if (p != null) return say(ctx, cs, p, "🗺️ แผนตอนนี้ (${if (p.state == PlanState.INSIDE) "ราคาอยู่ในโซน" else "รอราคาเข้าโซน"})\n" + Planner.text(p, off(ctx)) + liquidity(ctx, cs))
         val d = Planner.draft(cs, m15(), used(ctx).toSet())
-        TgBot.send(ctx, "⏳ ยังไม่มีแผน รอก่อน\n" + d.why.ifEmpty { "รอแท่ง H1 ปิดเพื่อยืนยันแผน" })
+        TgBot.send(ctx, "⏳ ยังไม่มีแผน รอก่อน\n" + d.why.ifEmpty { "รอแท่ง H1 ปิดเพื่อยืนยันแผน" } + liquidity(ctx, cs))
     }
 
     /** Called every minute by the service loop; works once per closed H1 candle, during trading hours. */
