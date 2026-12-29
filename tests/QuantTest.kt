@@ -574,6 +574,26 @@ fun main() {
         check("marks: two nearest each side, one per price", l.map { it.price } == listOf(103.0, 105.0, 97.0, 96.0), "$l")
     }
 
+    // 19) yesterday's high/low (display and alerts only)
+    run {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        fun at(d: Int, h: Int, m: Int = 0) = java.util.Calendar.getInstance(utc).apply { clear(); set(2026, 10, d, h, m) }.timeInMillis   // November 2026
+        fun b(t: Long, h: Double, l: Double, c: Double) = Candle(t, c, h, l, c, 0.0, t + 1800_000L)
+        fun one(h: Double, l: Double, c: Double) = b(0L, h, l, c)
+        check("levels: wick only counts after it passes the line", DayLevels.state(listOf(one(100.0, 95.0, 99.0)), 100.0, true) == LineState.UNTOUCHED)
+        check("levels: through and closed back", DayLevels.state(listOf(one(101.0, 95.0, 99.0)), 100.0, true) == LineState.SWEPT)
+        check("levels: closed through, both sides", DayLevels.state(listOf(one(102.0, 95.0, 101.0)), 100.0, true) == LineState.BROKEN && DayLevels.state(listOf(one(99.0, 88.0, 89.0)), 90.0, false) == LineState.BROKEN)
+        check("levels: newest close decides", DayLevels.state(listOf(one(102.0, 95.0, 101.0), one(101.0, 96.0, 98.0)), 100.0, true) == LineState.SWEPT)
+        // Thu 5 Nov .. Mon 9 Nov 2026; Friday's tail after midnight in Thailand holds the high
+        val raw = (0 until 48 * 4 + 33).map { at(5, 0) + it * 1800_000L }.map { t -> if (t == at(6, 18)) b(t, 120.0, 99.0, 100.0) else b(t, 101.0, 99.0, 100.0) }
+        val v = DayLevels.view(DayLevels.bars(raw))!!
+        check("levels: Monday uses Friday including its late session", v.day == 20261109 && v.prevDay == 20261106 && v.pdh == 120.0 && v.pdl == 99.0, "${v.prevDay} ${v.pdh} ${v.pdl}")
+        val w = v.copy(today = v.today + b(at(9, 16, 30), 121.0, 99.5, 119.0))
+        val n = DayLevels.news(w, emptyList())
+        check("levels: only the touched line is announced", n == listOf(true to LineState.SWEPT), "$n")
+        check("levels: each status once a day", DayLevels.news(w, listOf(DayLevels.key(w.day, true, LineState.SWEPT))).isEmpty() && DayLevels.news(w.copy(day = 20261110), listOf(DayLevels.key(w.day, true, LineState.SWEPT))).size == 1)
+    }
+
     // 16) help: names Telegram accepts, no duplicates, and the same commands TgBot really handles
     run {
         val names = Help.ALL.map { it.name }
