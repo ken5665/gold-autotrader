@@ -33,7 +33,7 @@ object PlanChart {
     private class Tag(val y: Float, val s: String, val col: Int, val filled: Boolean)
 
     /** Pushes labels apart, keeping their order, inside [top, bottom]. */
-    private fun spread(ys: List<Float>, gap: Float, top: Float, bottom: Float): FloatArray {
+    fun spread(ys: List<Float>, gap: Float, top: Float, bottom: Float): FloatArray {
         val out = ys.toFloatArray()
         for (i in out.indices) out[i] = max(out[i], if (i == 0) top else out[i - 1] + gap)
         for (i in out.indices.reversed()) out[i] = min(out[i], if (i == out.lastIndex) bottom else out[i + 1] - gap)

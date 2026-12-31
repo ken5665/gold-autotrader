@@ -589,6 +589,12 @@ fun main() {
         val v = DayLevels.view(DayLevels.bars(raw))!!
         check("levels: Monday uses Friday including its late session", v.day == 20261109 && v.prevDay == 20261106 && v.pdh == 120.0 && v.pdl == 99.0, "${v.prevDay} ${v.pdh} ${v.pdl}")
         val w = v.copy(today = v.today + b(at(9, 16, 30), 121.0, 99.5, 119.0))
+        check("levels: suggested stops sit 2 ATR beyond the lines", v.atr > 0 && Math.abs(v.slSell - v.pdh - 2 * v.atr) < 1e-9 && Math.abs(v.pdl - v.slBuy - 2 * v.atr) < 1e-9)
+        check("levels: suggested stops stay put during the day", w.slSell == v.slSell && DayLevels.view(DayLevels.bars(raw.dropLast(10)))!!.slSell == v.slSell)
+        check("levels: a wick past the stop is reported", v.copy(today = v.today + b(at(9, 16, 30), v.slSell + 1, 99.5, 119.0)).slSellHit && !v.slSellHit)
+        check("levels: warning follows the trend", "อย่าเพิ่งซื้อ" in DayLevels.trendNote(-1) && "อย่าเพิ่งขาย" in DayLevels.trendNote(1) && "ไม่ชัด" in DayLevels.trendNote(0))
+        val cap = listOf(DayLevels.text(w, 0.0), DayLevels.trendNote(0), DayLevels.slText(w, 0.0), DayLevels.SL_TESTED, DayLevels.TESTED).joinToString("\n\n").length
+        check("levels: text fits a Telegram photo caption", cap < 940, "$cap")
         val n = DayLevels.news(w, emptyList())
         check("levels: only the touched line is announced", n == listOf(true to LineState.SWEPT), "$n")
         check("levels: each status once a day", DayLevels.news(w, listOf(DayLevels.key(w.day, true, LineState.SWEPT))).isEmpty() && DayLevels.news(w.copy(day = 20261110), listOf(DayLevels.key(w.day, true, LineState.SWEPT))).size == 1)

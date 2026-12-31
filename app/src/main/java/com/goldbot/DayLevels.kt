@@ -10,12 +10,21 @@ import java.util.Calendar
 enum class LineState(val th: String) { UNTOUCHED("ยังไม่แตะ"), SWEPT("ทะลุแล้วปิดกลับ"), BROKEN("ปิดทะลุ") }
 
 data class DayView(val day: Int, val prevDay: Int, val pdh: Double, val pdl: Double,
-                   val yesterday: List<Candle>, val today: List<Candle>) {
+                   val yesterday: List<Candle>, val today: List<Candle>, val atr: Double) {
+    /** Suggested stop beyond the crowd's stops: SELL above yesterday's high, BUY below yesterday's low. Fixed for the day; drawn only, never sent to an order. */
+    val slSell get() = pdh + DayLevels.SL_ATR * atr
+    val slBuy get() = pdl - DayLevels.SL_ATR * atr
+    /** today's wick has already been past that stop */
+    val slSellHit get() = today.any { it.h >= slSell }
+    val slBuyHit get() = today.any { it.l <= slBuy }
     val high get() = DayLevels.state(today, pdh, true)
     val low get() = DayLevels.state(today, pdl, false)
 }
 
 object DayLevels {
+    /** Real gold M30 2012-2022: on days that ran past the line and still ended back inside, 75% of the overshoots were within 2.08 ATR. */
+    const val SL_ATR = 2.0
+
     /** Gold hours only. Friday's session ends on Saturday morning in Thailand; that tail counts as Friday, not as a day of its own. */
     fun bars(cs: List<Candle>): List<Candle> = cs.filter { Story.goldOpen(it.t) }
         .map { if (Session.cal(it.t).get(Calendar.DAY_OF_WEEK) == Calendar.SATURDAY) it.copy(t = it.t - 5 * 3600_000L) else it }
@@ -27,7 +36,10 @@ object DayLevels {
         if (lq.pdh.isNaN() || lq.pdl.isNaN()) return null
         val day = Session.dayKey(all.last().t)
         val prev = all.last { Session.dayKey(it.t) != day }.let { Session.dayKey(it.t) }
-        return DayView(day, prev, lq.pdh, lq.pdl, all.filter { Session.dayKey(it.t) == prev }, all.filter { Session.dayKey(it.t) == day })
+        // ATR as it was when today began, so the suggested stops do not move during the day
+        val first = all.indexOfFirst { Session.dayKey(it.t) == day }
+        val atr = Liquidity.build(all.subList(0, first + 1)).atr
+        return DayView(day, prev, lq.pdh, lq.pdl, all.filter { Session.dayKey(it.t) == prev }, all.filter { Session.dayKey(it.t) == day }, atr)
     }
 
     /** UNTOUCHED until a wick goes past the line; after that the newest close decides. */
@@ -44,6 +56,21 @@ object DayLevels {
         listOf(true to v.high, false to v.low).filter { (h, st) -> st != LineState.UNTOUCHED && key(v.day, h, st) !in sent }
 
     fun date(day: Int) = "%d/%d".format(day % 100, day / 100 % 100)
+
+    fun slText(v: DayView, off: Double): String =
+        "🛡️ จุดวาง SL สำหรับคนไม่อยากเป็นเม่า\n" +
+            "ถ้า SELL: ${Story.px(v.slSell + off)}${if (v.slSellHit) " (วันนี้โดนไปแล้ว)" else ""}\n" +
+            "ถ้า BUY: ${Story.px(v.slBuy + off)}${if (v.slBuyHit) " (วันนี้โดนไปแล้ว)" else ""}"
+
+    const val SL_TESTED = "ระยะเผื่อ 2 ATR: วันที่ทะลุแล้วจบวันกลับเข้าใน SL นี้รอด 73.7% (ถ้าเผื่อแค่ 0.25 ATR รอด 10.1%)\n" +
+        "แต่นับทุกวันที่ทะลุเส้น SL นี้ยังโดน 55.5% — SL ไกลขึ้นต้องลด lot"
+
+    /** What entering at once on a touch did on real gold 2012-2022 (stop 2 ATR, out at day end, cost $0.30), by the H1 trend before the touch. */
+    fun trendNote(trend: Int): String = when {
+        trend < 0 -> "⚠️ เทรนด์ H1 ลง: อย่าเพิ่งซื้อที่เส้นฟ้า\n(อดีต 367 ครั้ง ชนะ 34.6% เฉลี่ย −0.15R)"
+        trend > 0 -> "⚠️ เทรนด์ H1 ขึ้น: อย่าเพิ่งขายสวนที่เส้นเหลือง\n(อดีต 401 ครั้ง ชนะ 37.7% เฉลี่ย −0.01R)"
+        else -> "⚠️ เทรนด์ H1 ไม่ชัด: แตะเส้นแล้วเข้าทันทีไม่ได้เปรียบ รอก่อน\n(อดีต ซื้อเส้นฟ้า −0.08R · ขายเส้นเหลือง +0.02R)"
+    }
 
     fun text(v: DayView, off: Double): String =
         "🔺 สูงเมื่อวาน ${Story.px(v.pdh + off)} — ${v.high.th}\n🔻 ต่ำเมื่อวาน ${Story.px(v.pdl + off)} — ${v.low.th}\n" +

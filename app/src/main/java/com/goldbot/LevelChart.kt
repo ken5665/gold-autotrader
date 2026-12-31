@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import java.io.ByteArrayOutputStream
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -29,8 +28,8 @@ object LevelChart {
         val left = 16f; val right = W - 170f; val top = 150f; val bottom = H - 190f
         val slots = split + max(v.today.size + 2, 30)              // room for the rest of today
         val w = (right - left) / slots
-        var hi = max(v.pdh, cs.maxOf { it.h }); var lo = min(v.pdl, cs.minOf { it.l })
-        val pad = (hi - lo) * 0.10; hi += pad; lo -= pad            // the captions sit outside the lines
+        var hi = max(v.slSell, cs.maxOf { it.h }); var lo = min(v.slBuy, cs.minOf { it.l })
+        val pad = (hi - lo) * 0.07; hi += pad; lo -= pad            // the captions sit outside the lines
         fun y(p: Double) = (top + (hi - p) / (hi - lo) * (bottom - top)).toFloat()
         fun x(i: Int) = left + i * w + w / 2
         fun px(p: Double) = Story.px(p + off)
@@ -53,6 +52,10 @@ object LevelChart {
         put("เมื่อวาน ${DayLevels.date(v.prevDay)}", left + 6f, bottom + 34f, 28f, grey, true)
         put("วันนี้ ${DayLevels.date(v.day)}", mid + 6f, bottom + 34f, 28f, white, true)
 
+        // between the crowd's line and the suggested stop: where wicks usually sweep
+        fill.color = Color.parseColor("#26F2C14E"); cv.drawRect(left, y(v.slSell), right, y(v.pdh), fill)
+        fill.color = Color.parseColor("#2658A6FF"); cv.drawRect(left, y(v.pdl), right, y(v.slBuy), fill)
+
         for (i in cs.indices) {
             val c = cs[i]; fill.color = if (c.c >= c.o) green else red
             cv.drawRect(x(i) - 1f, y(c.h), x(i) + 1f, y(c.l), fill)
@@ -63,7 +66,8 @@ object LevelChart {
         line.strokeWidth = 4f; line.pathEffect = DashPathEffect(floatArrayOf(16f, 10f), 0f)
         line.color = gold; cv.drawLine(left, y(v.pdh), right, y(v.pdh), line)
         line.color = blue; cv.drawLine(left, y(v.pdl), right, y(v.pdl), line)
-        line.pathEffect = null
+        line.pathEffect = null; line.strokeWidth = 4f; line.color = green
+        cv.drawLine(left, y(v.slSell), right, y(v.slSell), line); cv.drawLine(left, y(v.slBuy), right, y(v.slBuy), line)
 
         /** The caption goes just outside its line, at the place that covers the fewest candles. */
         fun caption(s: String, base: Float, col: Int) {
@@ -73,17 +77,21 @@ object LevelChart {
             fill.color = Color.parseColor("#D00D1117"); cv.drawRect(at, base - 32f, at + tw, base + 10f, fill)
             put(s, at + 8f, base, 30f, col, true)
         }
-        caption("SL ของคนขายมักอยู่เหนือเส้นนี้", y(v.pdh) - 18f, gold)
-        caption("SL ของคนซื้อมักอยู่ใต้เส้นนี้", y(v.pdl) + 42f, blue)
+        // the crowd's caption sits inside the band, or on the candle side of the line when the band is thin
+        val upBand = y(v.pdh) - y(v.slSell) >= 48f; val dnBand = y(v.slBuy) - y(v.pdl) >= 48f
+        caption("SL ของคนขายมักอยู่เหนือเส้นนี้", if (upBand) y(v.pdh) - 14f else y(v.pdh) + 40f, gold)
+        caption("SL ของคนซื้อมักอยู่ใต้เส้นนี้", if (dnBand) y(v.pdl) + 36f else y(v.pdl) - 14f, blue)
+        caption("จุดวาง SL ฝั่ง SELL สำหรับคนไม่อยากเป็นเม่า" + if (v.slSellHit) " (โดนแล้ววันนี้)" else "", y(v.slSell) - 14f, green)
+        caption("จุดวาง SL ฝั่ง BUY สำหรับคนไม่อยากเป็นเม่า" + if (v.slBuyHit) " (โดนแล้ววันนี้)" else "", y(v.slBuy) + 38f, green)
 
-        // prices on the right: the two lines keep their place, the current price moves aside
-        fun tag(p: Double, ty: Float, col: Int) {
-            fill.color = col; cv.drawRect(right + 8f, ty - 20f, W - 6f, ty + 20f, fill)
-            put(px(p), right + 16f, ty + 10f, 29f, bg, true)
+        // prices on the right, pushed apart and joined to their lines
+        val tags = listOf(v.slSell to green, v.pdh to gold, cs.last().c to white, v.pdl to blue, v.slBuy to green).sortedBy { y(it.first) }
+        val ty = PlanChart.spread(tags.map { y(it.first) }, 43f, top, bottom)
+        for ((i, t) in tags.withIndex()) {
+            line.color = t.second; line.strokeWidth = 1.5f; cv.drawLine(right, y(t.first), right + 10f, ty[i], line)
+            fill.color = t.second; cv.drawRect(right + 10f, ty[i] - 20f, W - 6f, ty[i] + 20f, fill)
+            put(px(t.first), right + 17f, ty[i] + 10f, 29f, bg, true)
         }
-        val last = cs.last().c; var ly = y(last)
-        for (e in listOf(y(v.pdh), y(v.pdl))) if (abs(ly - e) < 44f) ly = if (ly < e) e - 44f else e + 44f
-        tag(v.pdh, y(v.pdh), gold); tag(v.pdl, y(v.pdl), blue); tag(last, ly, white)
 
         fun status(name: String, st: LineState, ty: Float, col: Int) {
             put(name, left, ty, 32f, col, true)
