@@ -19,8 +19,8 @@ object PlanDesk {
     fun on(ctx: Context) = prefs(ctx).getBoolean("plan_mode", true)
     fun setOn(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("plan_mode", v).apply()
     private fun off(ctx: Context) = prefs(ctx).getFloat("broker_off", 0f).toDouble()
-    private fun h1() = Market.candles("1h", 700).filter { Story.goldOpen(it.t) }
-    private fun m15() = Market.candles("15m", 500).filter { Story.goldOpen(it.t) }
+    fun h1() = Market.candles("1h", 700).filter { Story.goldOpen(it.t) }
+    fun m15() = Market.candles("15m", 500).filter { Story.goldOpen(it.t) }
 
     // ---------------------------------------------------------------- storage
     private fun arr(ctx: Context, key: String) = try { JSONArray(prefs(ctx).getString(key, "[]")) } catch (_: Exception) { JSONArray() }
@@ -58,16 +58,20 @@ object PlanDesk {
 
     // ---------------------------------------------------------------- the veto
     private fun veto(ctx: Context, r: TradeReq, checks: List<Check>): List<String> {
+        val named = listOf("💰", "🛡️", "🔢")          // already said by the rules
+        return guard(ctx, abs(r.entry - r.sl), r.sizeMult) + checks.filter { !it.ok && it.hard && named.none { p -> it.name.startsWith(p) } }.map { it.name }
+    }
+
+    /** The fixed rules alone, for an order with this stop distance. */
+    fun guard(ctx: Context, slDist: Double, sizeMult: Double = 1.0): List<String> {
         val st = Store(ctx); val now = System.currentTimeMillis()
         val news = when {
             now - prefs(ctx).getLong("news_at3", 0) > 24 * 3600_000L -> "ไม่มีข้อมูลปฏิทินข่าวล่าสุด"
             RiskRules.inNewsWindow(now, News.times(ctx) + st.newsTimes(), st.newsBefore, st.newsAfter) -> "อยู่ในช่วงข่าวแรง (ก่อน ${st.newsBefore} / หลัง ${st.newsAfter} นาที)"
             else -> null
         }
-        val own = RiskRules.veto(RiskRules.In(AutoTrader.isDemo(ctx), Session.open(now), news, AutoTrader.breaker(ctx, st.balance),
-            AutoTrader.tradesToday(ctx), false, AutoTrader.lotFor(ctx, abs(r.entry - r.sl), r.sizeMult).second))
-        val named = listOf("💰", "🛡️", "🔢")          // already said by the rules above
-        return own + checks.filter { !it.ok && it.hard && named.none { p -> it.name.startsWith(p) } }.map { it.name }
+        return RiskRules.veto(RiskRules.In(AutoTrader.isDemo(ctx), Session.open(now), news, AutoTrader.breaker(ctx, st.balance),
+            AutoTrader.tradesToday(ctx), false, AutoTrader.lotFor(ctx, slDist, sizeMult).second))
     }
 
     // ---------------------------------------------------------------- ask before every order
@@ -107,11 +111,12 @@ object PlanDesk {
         val soft = checks.filter { !it.ok && !it.hard }.take(2).joinToString("") { "\n⚠️ ${it.name}" }
         val text = "❓ #$id $head\nเข้า ~${px(r.entry)} · SL ${px(r.sl)} · TP ${px(r.tp)}\n" +
             "lot %.2f · เสียสูงสุด $%.2f · ได้ $%.2f".format(lot, slD * lot * st.contract, tpD * lot * st.contract) +
-            soft + (if (note.isNotEmpty()) "\nหมายเหตุ: $note" else "") +
+            (if (r.source == "PLAN") "\n" + Planner.TESTED else "") + soft + (if (note.isNotEmpty()) "\nหมายเหตุ: $note" else "") +
             (if (off == 0.0) "\n⚠️ ราคายังไม่ปรับให้ตรง MT5 (/price)" else "") + "\nตอบใน 10 นาที ไม่ตอบ = ไม่เข้า"
         prefs(ctx).edit().putString("plan_ask_$id", JSONObject().put("size", r.sizeMult).put("src", r.source).toString()).apply()
         if (png != null) TgBot.sendPhoto(ctx, png, "กรอบของแผน #$id")
         if (!TgBot.sendButtons(ctx, text, "✅ เข้า" to "ok:$id", "❌ ไม่เข้า" to "no:$id")) decide(ctx, id, "asked", "expired", "ส่ง Telegram ไม่สำเร็จ")
+        else MeetDesk.after(ctx, "ประชุมการ์ด #$id", Ask(r.side, r.entry, r.sl, r.tp, r.source))
     }
 
     /** A button press or /ok, /no. */
@@ -169,6 +174,14 @@ object PlanDesk {
         if (png == null || !TgBot.sendPhoto(ctx, png, text)) TgBot.send(ctx, text)
     }
 
+    /** The running plan, or what a new plan would be (or why there is none). */
+    fun current(ctx: Context, h: List<Candle>, m: List<Candle>): Pair<GamePlan?, Draft> {
+        val p = if (on(ctx)) load(ctx) else null
+        return p to if (p != null) Draft(null, "") else Planner.draft(h, m, used(ctx).toSet())
+    }
+
+    fun since(ctx: Context, t: Long) = records(ctx).filter { it.t >= t }
+
     /** /plan */
     fun show(ctx: Context) {
         val cs = h1(); val p = load(ctx)
@@ -199,7 +212,8 @@ object PlanDesk {
             if (!Session.open(now)) return
             val p = Planner.draft(cs, m, used(ctx).toSet()).plan ?: return
             store(ctx, p)
-            return say(ctx, cs, p, "🗺️ แผนใหม่\n" + Planner.text(p, off(ctx)))
+            say(ctx, cs, p, "🗺️ แผนใหม่\n" + Planner.text(p, off(ctx)))
+            return MeetDesk.after(ctx, "ประชุมแผนใหม่", null)
         }
         val p = Planner.step(old, cs)
         fun drop() { prefs(ctx).edit().putString("used_zones", (used(ctx) + p.zone.t).takeLast(30).joinToString(",")).apply(); store(ctx, null) }

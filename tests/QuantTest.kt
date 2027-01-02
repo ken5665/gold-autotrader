@@ -600,6 +600,30 @@ fun main() {
         check("levels: each status once a day", DayLevels.news(w, listOf(DayLevels.key(w.day, true, LineState.SWEPT))).isEmpty() && DayLevels.news(w.copy(day = 20261110), listOf(DayLevels.key(w.day, true, LineState.SWEPT))).size == 1)
     }
 
+    // 20) the bots' meeting (talk only)
+    run {
+        fun cs(step: Long, f: (Int) -> Double) = (0 until 300).map { i -> val p = f(i); Candle(i * step, p, p + 1, p - 1, p, 0.0, (i + 1) * step) }
+        val flat = cs(3600_000L) { 100.0 }; val flat15 = cs(900_000L) { 100.0 }
+        val n0 = Note(0L, Bot.TREND, 1, 100.0, 2.0)
+        fun after(c: Double, ct: Long) = listOf(Candle(ct - 900_000L, c, c, c, c, 0.0, ct))
+        check("meet: result is the move minus the spread, in ATR", Math.abs(Crew.result(n0, after(104.3, Crew.HOLD), 0.3)!! - 2.0) < 1e-9 && Math.abs(Crew.result(n0.copy(side = -1), after(104.3, Crew.HOLD), 0.3)!! + 2.3) < 1e-9)
+        check("meet: no result before 4 hours, none across a closed market", Crew.result(n0, after(104.0, Crew.HOLD - 900_000L), 0.3) == null && Crew.result(n0, after(104.0, 3 * Crew.HOLD), 0.3) == null)
+        val few = Crew.record(List(29) { -1.0 }); val lose = Crew.record(List(30) { -1.0 }); val win = Crew.record(List(30) { 1.0 })
+        check("meet: a bot is judged only after 30 results", few.weight == 1.0 && lose.weight == 0.5 && win.weight == 1.0 && "หัวกะทิ" in win.rank)
+        val x = MeetIn(0L, flat, flat15, null, 0.0, null, Planner.draft(flat, flat15), null, "-", listOf("ครบ 3 ไม้ของวันนี้แล้ว"), emptyMap())
+        val tx = Meeting.text(x)
+        check("meet: always ends with a plan and /meet", tx.indexOf("🎯 สรุปแผน") > 0 && "ยังไม่มีแผน รอก่อน" in tx && tx.endsWith("/meet"), tx.takeLast(60))
+        check("meet: the risk keeper's veto is shown", "ไม่เข้า — ครบ 3 ไม้" in tx)
+        val gp = GamePlan(1, SDZone("1h", true, 90.0, 92.0, 0L, 2.0, 0), 92.0, 86.0, 110.0, 0L, PlanState.WAIT).also { it.atr = 2.0 }
+        check("meet: a running plan is repeated unchanged", Planner.text(gp, 0.0) in Meeting.text(x.copy(plan = gp)))
+        val against = listOf(Voice(Bot.ZONE, -1, ""), Voice(Bot.LINE, -1, ""), Voice(Bot.TREND, 1, ""))
+        check("meet: majority against a card says press no", "กด ❌" in Meeting.ending(x.copy(ask = Ask(1, 100.0, 94.0, 110.0, "T")), against))
+        check("meet: a demoted bot has half a voice", Meeting.tally(against, mapOf(Bot.ZONE to lose)) == (1.0 to 1.5))
+        val rv = Meeting.review(x, listOf(n0.copy(r = 0.8), n0.copy(bot = Bot.ZONE, r = -0.5), n0.copy(r = null)), listOf(
+            PlanRec(1, 0L, 1, 100.0, 94.0, 110.0, "T", "rejected", "", -1.0), PlanRec(2, 0L, 1, 100.0, 94.0, 110.0, "T", "opened", "", 1.5)))
+        check("meet: evening review counts hits, misses and avoided losses", "+0.8 ATR" in rv && "-0.5 ATR" in rv && "รอดขาดทุน 1 · พลาดกำไร 0" in rv && "การ์ด 2 · ได้เข้า 1" in rv && rv.endsWith("/meet"), rv)
+    }
+
     // 16) help: names Telegram accepts, no duplicates, and the same commands TgBot really handles
     run {
         val names = Help.ALL.map { it.name }

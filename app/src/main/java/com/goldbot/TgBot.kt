@@ -123,6 +123,9 @@ object TgBot {
                 "/plan_on" -> { PlanDesk.setOn(ctx, true); send(ctx, "🗺️ เปิดโหมดแผนแล้ว: ทุกออเดอร์ของบอทต้องกดยืนยัน (บัญชีเดโมเท่านั้น)"); continue }
                 "/plan_off" -> { PlanDesk.setOn(ctx, false); send(ctx, "🗺️ ปิดโหมดแผนแล้ว — บอทกลับไปทำงานแบบเดิม (อาจเข้าเองโดยไม่ถาม ถ้าเปิดกดเทรดอัตโนมัติ)"); continue }
                 "/plan" -> if (PlanDesk.on(ctx)) { heavy(ctx) { PlanDesk.show(ctx) }; continue }
+                "/meet" -> { heavy(ctx) { MeetDesk.call(ctx) }; continue }
+                "/meet_on" -> { MeetDesk.setOn(ctx, true); send(ctx, "🏛️ เปิดประชุมอัตโนมัติ: เมื่อมีแผนหรือการ์ดใหม่ และสรุปทุกคืน 23:30\n${Meeting.FOOT}"); continue }
+                "/meet_off" -> { MeetDesk.setOn(ctx, false); send(ctx, "🏛️ ปิดประชุมอัตโนมัติแล้ว (ยังเก็บคะแนนบอทต่อ)\n${Meeting.FOOT}"); continue }
                 "/levels" -> { heavy(ctx) { LevelWatch.show(ctx) }; continue }
                 "/week" -> { heavy(ctx) { send(ctx, PlanDesk.week(ctx)) }; continue }
                 "/newswindow" -> { val n = arg.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }; val s = Store(ctx)

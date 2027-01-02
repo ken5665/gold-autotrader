@@ -22,6 +22,9 @@ data class GamePlan(val side: Int, val zone: SDZone, val entry: Double, val sl: 
 data class Draft(val plan: GamePlan?, val why: String)
 
 object Planner {
+    /** These rules on real gold, May 2012 – Dec 2026, cost $0.30 (about 8 a year). Re-run before changing them. */
+    const val TESTED = "📉 ผลย้อนหลังของแผนแบบนี้: 118 ไม้ (2012–2026) ชนะ 30.5% เฉลี่ย −0.11R · ใช้ฝึกในเดโม"
+
     const val MIN_RR = 1.5
     const val MIN_SL = 6.0
     const val LIFE = 48 * 3600_000L

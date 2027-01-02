@@ -22,7 +22,7 @@ data class DayView(val day: Int, val prevDay: Int, val pdh: Double, val pdl: Dou
 }
 
 object DayLevels {
-    /** Real gold M30 2012-2022: on days that ran past the line and still ended back inside, 75% of the overshoots were within 2.08 ATR. */
+    /** Real gold M30 2012-2026: on days that ran past the line and still ended back inside, 75% of the overshoots were within 2.11 ATR. */
     const val SL_ATR = 2.0
 
     /** Gold hours only. Friday's session ends on Saturday morning in Thailand; that tail counts as Friday, not as a day of its own. */
@@ -62,14 +62,14 @@ object DayLevels {
             "ถ้า SELL: ${Story.px(v.slSell + off)}${if (v.slSellHit) " (วันนี้โดนไปแล้ว)" else ""}\n" +
             "ถ้า BUY: ${Story.px(v.slBuy + off)}${if (v.slBuyHit) " (วันนี้โดนไปแล้ว)" else ""}"
 
-    const val SL_TESTED = "ระยะเผื่อ 2 ATR: วันที่ทะลุแล้วจบวันกลับเข้าใน SL นี้รอด 73.7% (ถ้าเผื่อแค่ 0.25 ATR รอด 10.1%)\n" +
-        "แต่นับทุกวันที่ทะลุเส้น SL นี้ยังโดน 55.5% — SL ไกลขึ้นต้องลด lot"
+    const val SL_TESTED = "ระยะเผื่อ 2 ATR: วันที่ทะลุแล้วจบวันกลับเข้าใน SL นี้รอด 73.1% (ถ้าเผื่อแค่ 0.25 ATR รอด 9.7%)\n" +
+        "แต่นับทุกวันที่ทะลุเส้น SL นี้ยังโดน 55.7% — SL ไกลขึ้นต้องลด lot"
 
-    /** What entering at once on a touch did on real gold 2012-2022 (stop 2 ATR, out at day end, cost $0.30), by the H1 trend before the touch. */
+    /** What entering at once on a touch did on real gold 2012-2026 (stop 2 ATR, out at day end, cost $0.30), by the H1 trend before the touch. */
     fun trendNote(trend: Int): String = when {
-        trend < 0 -> "⚠️ เทรนด์ H1 ลง: อย่าเพิ่งซื้อที่เส้นฟ้า\n(อดีต 367 ครั้ง ชนะ 34.6% เฉลี่ย −0.15R)"
-        trend > 0 -> "⚠️ เทรนด์ H1 ขึ้น: อย่าเพิ่งขายสวนที่เส้นเหลือง\n(อดีต 401 ครั้ง ชนะ 37.7% เฉลี่ย −0.01R)"
-        else -> "⚠️ เทรนด์ H1 ไม่ชัด: แตะเส้นแล้วเข้าทันทีไม่ได้เปรียบ รอก่อน\n(อดีต ซื้อเส้นฟ้า −0.08R · ขายเส้นเหลือง +0.02R)"
+        trend < 0 -> "⚠️ เทรนด์ H1 ลง: อย่าเพิ่งซื้อที่เส้นฟ้า\n(อดีต 544 ครั้ง ชนะ 36.8% เฉลี่ย −0.10R)"
+        trend > 0 -> "⚠️ เทรนด์ H1 ขึ้น: อย่าเพิ่งขายสวนที่เส้นเหลือง\n(อดีต 628 ครั้ง ชนะ 35.2% เฉลี่ย −0.07R)"
+        else -> "⚠️ เทรนด์ H1 ไม่ชัด: แตะเส้นแล้วเข้าทันทีไม่ได้เปรียบ รอก่อน\n(อดีต ซื้อเส้นฟ้า −0.04R · ขายเส้นเหลือง 0.00R)"
     }
 
     fun text(v: DayView, off: Double): String =
@@ -77,12 +77,12 @@ object DayLevels {
             "ราคา ${Story.px(v.today.last().c + off)} (แท่ง M30 ปิด ${Story.clock(v.today.last().ct)} น.)"
 
     // ---------------------------------------------------------------- statistics
-    /** Printed by stats() on real gold M30, May 2012 – Mar 2022, cost $0.30. Re-run it before changing any rule above. */
-    const val TESTED = "📊 สถิติทองจริง 2,507 วัน (พ.ค. 2012 – มี.ค. 2022)\n" +
-        "ไปครบสองฝั่ง 11.2% · ฝั่งเดียว 71.3% · ไม่ไปเลย 17.5%\n" +
-        "หลังทะลุแล้วปิดกลับ 1,980 ครั้ง ดูต่อ 4 ชม. หักสเปรด $0.30:\n" +
-        "กลับเข้าใน 49.0% · ไปต่อนอกเส้น 43.8% · แทบไม่ขยับ 7.2%\n" +
-        "ถ้าเทรดสวนทุกครั้ง เฉลี่ยเสีย $0.44 ต่อออนซ์ — ใช้เป็นสัญญาณเข้าไม่ได้"
+    /** Printed by stats() on real gold M30, May 2012 – Dec 2026, cost $0.30. Re-run it before changing any rule above. */
+    const val TESTED = "📊 สถิติทองจริง 3,710 วัน (พ.ค. 2012 – ธ.ค. 2026)\n" +
+        "ไปครบสองฝั่ง 11.6% · ฝั่งเดียว 71.6% · ไม่ไปเลย 16.8%\n" +
+        "หลังทะลุแล้วปิดกลับ 2,971 ครั้ง ดูต่อ 4 ชม. หักสเปรด $0.30:\n" +
+        "กลับเข้าใน 49.8% · ไปต่อนอกเส้น 44.4% · แทบไม่ขยับ 5.8%\n" +
+        "ถ้าเทรดสวนทุกครั้ง เฉลี่ยเสีย $0.60 ต่อออนซ์ — ใช้เป็นสัญญาณเข้าไม่ได้"
 
     /** Result of one "went through and closed back": [net] = move back away from the line after [AFTER] candles, minus the spread. */
     data class Back(val t: Long, val high: Boolean, val net: Double, val atr: Double)

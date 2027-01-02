@@ -358,6 +358,7 @@ class SignalService : Service() {
                     checkOnce(this, notifyNew = true)
                     try { ZoneWatch.tick(this) } catch (_: Exception) {}
                     try { LevelWatch.tick(this) } catch (_: Exception) {}
+                    try { MeetDesk.tick(this) } catch (_: Exception) {}
                     // plan mode sends one short plan instead of the chart-story messages
                     if (!PlanDesk.on(this)) try { StoryWatch.tick(this) } catch (_: Exception) {}
                     try { PlanDesk.tick(this) } catch (_: Exception) {}
